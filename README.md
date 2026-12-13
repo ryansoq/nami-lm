@@ -169,7 +169,7 @@ $env:NAMI_CLAWD = "D:/Nami"        # Nami's memory root (was ~/clawd); read-only
 | one-shot answer | `nami-lm.cmd -p "Nami是誰？"` (prints only the reply) |
 | terminal chat | `nami-lm.cmd` (Git Bash: `./nami-lm`), `/exit` to quit |
 | OpenAI-compatible API | `.venv\Scripts\python openai_server.py`, base URL `http://127.0.0.1:18808/v1`, model `nami-lm` |
-| Orca mail-reply scaffold | on in `openai_server.py` when the client offers a shell tool (`NAMI_MAIL_REPLY=0` disables); test: `.venv\\Scripts\\python tests\\test_mail_reply.py` |
+| Orca mail-reply scaffold | on in `openai_server.py` when the client offers a shell tool (`NAMI_MAIL_REPLY=0` disables); test: `.venv\Scripts\python tests\test_mail_reply.py` |
 | eval the root checkpoint | `.venv\Scripts\python eval.py` |
 
 `nightly.py` rebuilds the corpus, trains for `--budget-min` minutes, runs
