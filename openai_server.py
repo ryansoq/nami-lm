@@ -17,6 +17,7 @@ follows web_chat.py ($NAMI_MODEL_DIR, else runs/best/, else repo root).
 """
 import argparse
 import json
+import re
 import sys
 import threading
 import time
@@ -34,14 +35,31 @@ def answer(question: str) -> str:
         return web_chat.chat(question).lstrip("？? ")
 
 
+MAX_PROMPT_CHARS = 48  # nami-lm context is 64 tokens incl. the answer
+_TAG_BLOCK = re.compile(r"<([A-Za-z_][\w-]*)[^>]*>.*?</\1>", re.S)
+
+
 def _last_user_text(messages) -> str:
+    """The question nami-lm should answer: the last user message only.
+
+    Agent clients (OpenCode etc.) send a huge system prompt, tool schemas and
+    wrap user turns in <system-reminder>-style blocks. nami-lm is a 64-token
+    single-turn Q&A model, so drop system/assistant/tool messages, drop
+    tagged blocks, keep the last non-empty line, and cap its length (keeping
+    the end, where the question is). Previous turns are not prepended:
+    multi-turn context scored worse than single-turn (journal, phase 9)."""
     for m in reversed(messages or []):
-        if m.get("role") != "user":
+        if not isinstance(m, dict) or m.get("role") != "user":
             continue
         c = m.get("content")
-        if isinstance(c, list):  # [{"type":"text","text":...}, ...]
-            c = "".join(p.get("text", "") for p in c if isinstance(p, dict))
-        return (c or "").strip()
+        if isinstance(c, list):  # [{"type":"text","text":...}, {"type":"image_url"...}]
+            c = "\n".join(p.get("text", "") for p in c
+                          if isinstance(p, dict) and p.get("type", "text") == "text")
+        c = _TAG_BLOCK.sub("", c if isinstance(c, str) else "")
+        lines = [ln.strip() for ln in c.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        return lines[-1][-MAX_PROMPT_CHARS:]
     return ""
 
 

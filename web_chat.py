@@ -229,6 +229,12 @@ def chat(question: str) -> str:
     ids = _TOK.encode(q)
     if not ids:
         return "（這個問題的字我還沒學會，問點別的？）"
+    # Context is max_seq_len (64) tokens for prompt + answer; generate() stops
+    # at the limit, so a long prompt would get no answer at all. Keep the tail
+    # (the question mark end) and leave room for ~24 answer tokens.
+    room = max(_MODEL.max_seq_len - 24, 8)
+    if len(ids) > room:
+        ids = ids[-room:]
     gen = _MODEL.generate(ids, max_new=40, temperature=0.05,
                           eos_id=getattr(_TOK, "token2id", {}).get("∎"))
     raw = _TOK.decode(gen[len(ids):]).replace("∎", "")  # HYP84: strip EOS
