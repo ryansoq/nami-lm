@@ -24,7 +24,7 @@ import os
 import re
 from pathlib import Path
 
-CLAWD = Path.home() / "clawd"
+CLAWD = Path(os.environ.get("NAMI_CLAWD", str(Path.home() / "clawd")))  # Nami memory root
 OUT = Path(__file__).parent / "data" / "phase0_corpus.jsonl"
 
 

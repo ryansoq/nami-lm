@@ -8,8 +8,7 @@ Reports current strict vs strict-under-a-CJK-scoped detector, so the size of
 the artifact is a number rather than an argument.
 """
 import sys
-sys.path.insert(0, "/home/ymchang/nami-lm")
-sys.path.insert(0, "/home/ymchang/nami-backpack/projects/numpy-grad")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))  # train.py finds numpy-grad
 
 from pathlib import Path
 import eval as ev

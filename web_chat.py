@@ -25,11 +25,14 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-NAMI_LM = Path.home() / "nami-lm"
-FEEDBACK_LOG = Path.home() / "clawd" / "memory" / "nami_lm_feedback.log"
+NAMI_LM = Path(__file__).resolve().parent
+_CLAWD = Path(os.environ.get("NAMI_CLAWD", str(Path.home() / "clawd")))
+FEEDBACK_LOG = Path(os.environ.get(
+    "NAMI_FEEDBACK_LOG",
+    str(_CLAWD / "memory" / "nami_lm_feedback.log") if _CLAWD.exists()
+    else str(NAMI_LM / "logs" / "nami_lm_feedback.log")))
 
-sys.path.insert(0, str(Path.home() / "nami-backpack" / "projects" / "numpy-grad"))
-sys.path.insert(0, str(NAMI_LM))
+sys.path.insert(0, str(NAMI_LM))  # train.py locates numpy-grad itself
 
 # Lazy-load model + tokenizer once at first request.
 _MODEL = None

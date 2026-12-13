@@ -29,10 +29,11 @@ Usage:
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
-CLAWD = Path.home() / "clawd"
+CLAWD = Path(os.environ.get("NAMI_CLAWD", str(Path.home() / "clawd")))  # Nami memory root
 
 # HYP76: dialogue up-weight, env-tunable. HYP75 added 18 quality paraphrases
 # at the legacy 5.0 weight → any-hit jumped to 50/51 (best ever) + soul-strong

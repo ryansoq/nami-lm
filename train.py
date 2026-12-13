@@ -26,6 +26,15 @@ import numpy as np
 
 # numpy-grad — array-level autograd in pure NumPy
 # https://github.com/ryansoq/numpy-grad
+# It is not pip-installable, so look for a checkout: $NUMPY_GRAD_PATH, then
+# ./.deps/numpy-grad (created by setup_windows.ps1), then the old Linux layout.
+for _ng in (os.environ.get("NUMPY_GRAD_PATH", ""),
+            str(Path(__file__).parent / ".deps" / "numpy-grad"),
+            str(Path.home() / "nami-backpack" / "projects" / "numpy-grad")):
+    if _ng and (Path(_ng) / "numpy_grad").is_dir():
+        if _ng not in sys.path:
+            sys.path.insert(0, _ng)
+        break
 from numpy_grad import Tensor
 from numpy_grad.nn import (
     AdamW,
@@ -397,7 +406,7 @@ def compute_bpb(loss, tokenizer, texts):
     return loss / math.log(2) / avg
 
 
-TIME_BUDGET = 240 * 60  # HYP73 REVERT — back to 240 after d128/600min Chinchilla test confirmed capacity isn't the lever. Adaptive cosine (below) now spans the budget regardless. d96 + 240min + filtered corpus = HYP71 deployed baseline.
+TIME_BUDGET = int(float(os.environ.get("NAMI_TIME_BUDGET_MIN", "240")) * 60)  # env override for short/nightly runs. HYP73 REVERT — back to 240 after d128/600min Chinchilla test confirmed capacity isn't the lever. Adaptive cosine (below) now spans the budget regardless. d96 + 240min + filtered corpus = HYP71 deployed baseline.
 
 
 # Phase 0 persona probes — questions taken from synthesize_qa.py's

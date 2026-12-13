@@ -13,14 +13,13 @@ question is settled by reading what the model actually said, not by inference.
 Touches nothing: loads the .bak checkpoints directly, never writes.
 """
 import sys
-sys.path.insert(0, "/home/ymchang/nami-lm")
-sys.path.insert(0, "/home/ymchang/nami-backpack/projects/numpy-grad")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))  # train.py finds numpy-grad
 
 from train import GPTMini, WordTokenizer, BPETokenizer, USE_BPE, load_corpus
 import eval as ev
 
-A = "/home/ymchang/nami-lm/model_weights.json.hyp89-best.bak"      # seed 42, soul 18
-B = "/home/ymchang/nami-lm/model_weights.json.ctrl1-seed43.bak"    # seed 43, soul 15
+A = str(__import__("pathlib").Path(__file__).resolve().parent) + "/model_weights.json.hyp89-best.bak"      # seed 42, soul 18
+B = str(__import__("pathlib").Path(__file__).resolve().parent) + "/model_weights.json.ctrl1-seed43.bak"    # seed 43, soul 15
 
 
 def answer(model, tok, q):
