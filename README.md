@@ -154,6 +154,44 @@ see [`ARCHITECTURE.md`](ARCHITECTURE.md) and learning-journal §10 at
 
 [journal]: https://github.com/ryansoq/Nami/blob/main/memory/topics/nami-lm-learning-journal.md
 
+## Running on Windows (no WSL, no GPU needed)
+
+nami-lm is pure NumPy, so it runs on CPU only and needs no torch, CUDA or DirectML.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File setup_windows.ps1   # .venv + .deps/numpy-grad
+$env:NAMI_CLAWD = "D:/Nami"        # Nami's memory root (was ~/clawd); read-only
+```
+
+| what | command |
+|---|---|
+| nightly experiment | `nightly.cmd` (or `.venv\Scripts\python nightly.py --budget-min 90`) |
+| one-shot answer | `nami-lm.cmd -p "Nami是誰？"` (prints only the reply) |
+| terminal chat | `nami-lm.cmd` (Git Bash: `./nami-lm`), `/exit` to quit |
+| OpenAI-compatible API | `.venv\Scripts\python openai_server.py`, base URL `http://127.0.0.1:18808/v1`, model `nami-lm` |
+| eval the root checkpoint | `.venv\Scripts\python eval.py` |
+
+`nightly.py` rebuilds the corpus, trains for `--budget-min` minutes, runs
+`eval.py`, and keeps the checkpoint in `runs/best/` only if it beats the best
+so far (stable axis, then strict, then bpb). Otherwise it restores the best
+checkpoint to the repo root. It logs to `logs/nightly-*.log`, appends to
+`runs/history.jsonl` and prints a single line:
+
+```
+NIGHTLY 2026-12-14 02:00 KEEP stable 47/47 (best 46/47) strict 49/51 bpb 0.0412 ep 120 95m [nightly]
+```
+
+It does nothing while the `STOP` file exists (pass `--ignore-stop` to override).
+To schedule it nightly at 02:00:
+
+```powershell
+schtasks /Create /TN nami-lm-nightly /SC DAILY /ST 02:00 /TR "\"C:\path\to\nami-lm\nightly.cmd\""
+```
+
+Env knobs: `NAMI_CLAWD` (memory root), `NAMI_TIME_BUDGET_MIN`,
+`NAMI_COSINE_EPOCHS`, `NAMI_SEED`, `NAMI_MODEL_DIR` (which checkpoint
+chat/server load), `NUMPY_GRAD_PATH`.
+
 ## Install
 
 Two ways to set up — pick one.
