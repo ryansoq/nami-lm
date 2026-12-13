@@ -14,9 +14,17 @@ Implements GET /v1/models and POST /v1/chat/completions (plain JSON or
 only the last user message is used, and sampling params (temperature,
 max_tokens, tools, ...) are accepted and ignored. Model/checkpoint selection
 follows web_chat.py ($NAMI_MODEL_DIR, else runs/best/, else repo root).
+
+Orca mail scaffold (on by default, NAMI_MAIL_REPLY=0 disables): if the request
+offers a shell tool and the user turn holds an Orca mail with a
+"[Reply: orca orchestration reply --id msg_…" line, the response is one tool
+call running `orca orchestration reply --id <id> --body '<answer>'`; after the
+tool result comes back, a plain final message. See plan() below and
+tests/test_mail_reply.py.
 """
 import argparse
 import json
+import os
 import re
 import sys
 import threading
@@ -62,6 +70,124 @@ def _last_user_text(messages) -> str:
         return lines[-1][-MAX_PROMPT_CHARS:]
     return ""
 
+# ---------------------------------------------------------------------------
+# Orca mail-reply scaffold (NAMI_MAIL_REPLY=0 disables).
+#
+# A ~1M-param model cannot learn tool calling, so when an agent client
+# (OpenCode as the Orca bot) hands us an Orca mail with a
+# "[Reply: orca orchestration reply --id msg_… --body" line and offers a shell
+# tool, we deterministically answer with ONE tool call that runs exactly
+#     orca orchestration reply --id <id> --body '<nami-lm answer>'
+# and, once a tool result for that call is back, a plain final message.
+# No other command is ever emitted.
+# ---------------------------------------------------------------------------
+MAIL_REPLY = os.environ.get("NAMI_MAIL_REPLY", "1") != "0"
+_REPLY_RE = re.compile(r"\[Reply: orca orchestration reply --id (msg_[0-9a-f]+) --body")
+_MAIL_HDR = re.compile(r"^─+\s*From:")
+MAX_REPLY_CHARS = 400
+_SHELL_NAMES = ("bash", "shell", "run_shell_command", "exec", "execute",
+                "terminal", "run_terminal_cmd", "powershell")
+
+
+def _text_of(content) -> str:
+    if isinstance(content, list):
+        return "\n".join(p.get("text", "") for p in content
+                         if isinstance(p, dict) and p.get("type", "text") == "text")
+    return content if isinstance(content, str) else ""
+
+
+def _find_mail(messages):
+    """(msg_id, question, index of the user message) for the latest mail."""
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        text = _text_of(m.get("content"))
+        hits = list(_REPLY_RE.finditer(text))
+        if not hits:
+            continue
+        hit = hits[-1]
+        before = text[:hit.start()].splitlines()
+        # the mail block starts at the last "──── From: …" header line
+        start = max((k for k, ln in enumerate(before) if _MAIL_HDR.match(ln.strip())),
+                    default=-1) + 1
+        subject, body = "", []
+        for ln in before[start:]:
+            ln = ln.strip()
+            if not ln or ln.startswith("─"):
+                continue
+            if ln.lower().startswith("subject:"):
+                subject = ln.split(":", 1)[1].strip()
+            else:
+                body.append(ln)
+        asks = [ln for ln in body if "？" in ln or "?" in ln]
+        question = (asks[0] if asks else subject or (body[0] if body else ""))
+        return hit.group(1), question, i
+    return None
+
+
+def _shell_tool(tools):
+    """(name, properties, required) of the client's shell tool, or None."""
+    cands = []
+    for t in tools or []:
+        f = (t or {}).get("function") or {}
+        props = ((f.get("parameters") or {}).get("properties") or {})
+        if "command" in props:
+            cands.append((f.get("name", ""), props,
+                          (f.get("parameters") or {}).get("required") or []))
+    for c in cands:
+        if c[0].lower() in _SHELL_NAMES:
+            return c
+    return cands[0] if cands else None
+
+
+def _already_replied(messages, after: int, msg_id: str) -> bool:
+    needle = f"orchestration reply --id {msg_id} "
+    called = set()
+    for m in messages[after + 1:]:
+        if not isinstance(m, dict):
+            continue
+        for tc in m.get("tool_calls") or []:
+            args = ((tc or {}).get("function") or {}).get("arguments") or ""
+            if needle in (args if isinstance(args, str) else json.dumps(args)):
+                called.add(tc.get("id"))
+        if m.get("role") == "tool" and (m.get("tool_call_id") in called or not m.get("tool_call_id")) and called:
+            return True
+    return False
+
+
+def shell_quote(text: str) -> str:
+    """Single-quoted POSIX string, newline/control-free, length-capped."""
+    clean = "".join(" " if (ord(ch) < 32 or ord(ch) == 127) else ch for ch in text)
+    clean = re.sub(r"\s+", " ", clean).strip()[:MAX_REPLY_CHARS] or "…"
+    return "'" + clean.replace("'", "'\\''") + "'"
+
+
+def plan(req):
+    """("text", answer) or ("tool", (tool_name, arguments_json))."""
+    messages = [m for m in (req.get("messages") or []) if isinstance(m, dict)]
+    if MAIL_REPLY and req.get("tools"):
+        mail = _find_mail(messages)
+        tool = _shell_tool(req.get("tools"))
+        if mail and tool:
+            msg_id, question, idx = mail
+            reply = answer(question[-MAX_PROMPT_CHARS:]) if question else "…"
+            if _already_replied(messages, idx, msg_id):
+                return "text", reply
+            name, props, required = tool
+            args = {"command": f"orca orchestration reply --id {msg_id} "
+                               f"--body {shell_quote(reply)}"}
+            if "description" in props:
+                args["description"] = "Reply to Orca mail with the nami-lm answer"
+            for r in required:  # any other required field we cannot fill sensibly
+                if r not in args:
+                    return "text", reply
+            return "tool", (name, json.dumps(args, ensure_ascii=False))
+    q = _last_user_text(messages)
+    if not q:
+        raise ValueError("no user message")
+    return "text", answer(q)
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -100,29 +226,39 @@ class Handler(BaseHTTPRequestHandler):
             req = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
         except (ValueError, UnicodeDecodeError) as e:
             return self._err(400, f"bad JSON: {e}")
-        q = _last_user_text(req.get("messages"))
-        if not q:
-            return self._err(400, "no user message")
-        text = answer(q)
+        try:
+            kind, payload = plan(req)
+        except ValueError as e:
+            return self._err(400, str(e))
         cid, now = "chatcmpl-" + uuid.uuid4().hex[:24], int(time.time())
         model = req.get("model") or MODEL_NAME
+        if kind == "tool":
+            name, args = payload
+            call = {"id": "call_" + uuid.uuid4().hex[:24], "type": "function",
+                    "function": {"name": name, "arguments": args}}
+            message = {"role": "assistant", "content": None, "tool_calls": [call]}
+            finish, delta = "tool_calls", {"role": "assistant", "content": None,
+                                           "tool_calls": [dict(call, index=0)]}
+        else:
+            message = {"role": "assistant", "content": payload}
+            finish, delta = "stop", {"role": "assistant", "content": payload}
         if not req.get("stream"):
             return self._send(200, {
                 "id": cid, "object": "chat.completion", "created": now,
                 "model": model,
-                "choices": [{"index": 0, "finish_reason": "stop",
-                             "message": {"role": "assistant", "content": text}}],
+                "choices": [{"index": 0, "finish_reason": finish,
+                             "message": message}],
                 "usage": {"prompt_tokens": 0, "completion_tokens": 0,
                           "total_tokens": 0}})
-        # Streaming: whole answer in one delta, then stop + [DONE].
-        def chunk(delta, finish=None):
+        # Streaming: everything in one delta, then the finish chunk + [DONE].
+        def chunk(d, fin=None):
             return ("data: " + json.dumps({
                 "id": cid, "object": "chat.completion.chunk", "created": now,
-                "model": model, "choices": [{"index": 0, "delta": delta,
-                                             "finish_reason": finish}]},
+                "model": model, "choices": [{"index": 0, "delta": d,
+                                             "finish_reason": fin}]},
                 ensure_ascii=False) + "\n\n")
-        body = (chunk({"role": "assistant", "content": text})
-                + chunk({}, "stop") + "data: [DONE]\n\n").encode("utf-8")
+        body = (chunk(delta) + chunk({}, finish)
+                + "data: [DONE]\n\n").encode("utf-8")
         self._send(200, body, "text/event-stream; charset=utf-8")
 
 
