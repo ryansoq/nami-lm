@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# nami-lm terminal agent for Git Bash: REPL with no args, one-shot with -p "<text>".
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PY="$DIR/.venv/Scripts/python.exe"; [ -x "$PY" ] || PY="$DIR/.venv/bin/python"
+export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
+# mintty hands Python a pipe, not a console: force the REPL when bash sees a tty.
+if [ $# -eq 0 ] && [ -t 0 ]; then set -- -i; fi
+exec "$PY" -u "$DIR/chat.py" "$@"

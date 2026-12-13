@@ -34,6 +34,22 @@ FEEDBACK_LOG = Path(os.environ.get(
 
 sys.path.insert(0, str(NAMI_LM))  # train.py locates numpy-grad itself
 
+# Which checkpoint to serve: $NAMI_MODEL_DIR, else runs/best/ (kept by
+# nightly.py — always the best-scoring run), else the repo root (whatever
+# train.py wrote last). The dir holds model_weights.json + tokenizer_vocab.json
+# and, from nightly.py, the phase0_qa.jsonl the model was trained on.
+def _model_dir() -> Path:
+    env = os.environ.get("NAMI_MODEL_DIR")
+    if env:
+        return Path(env)
+    best = NAMI_LM / "runs" / "best"
+    if (best / "model_weights.json").exists():
+        return best
+    return NAMI_LM
+
+
+MODEL_DIR = _model_dir()
+
 # Lazy-load model + tokenizer once at first request.
 _MODEL = None
 _TOK = None
@@ -43,13 +59,13 @@ def _load_model():
     global _MODEL, _TOK
     if _MODEL is None:
         from train import GPTMini, WordTokenizer, BPETokenizer, USE_BPE, load_corpus
-        vocab_path = NAMI_LM / "tokenizer_vocab.json"
+        vocab_path = MODEL_DIR / "tokenizer_vocab.json"
         if not USE_BPE and vocab_path.exists():
             _TOK = WordTokenizer.load(str(vocab_path))
         else:
             texts, _ = load_corpus()
             _TOK = BPETokenizer() if USE_BPE else WordTokenizer(texts)
-        _MODEL = GPTMini.load(str(NAMI_LM / "model_weights.json"))
+        _MODEL = GPTMini.load(str(MODEL_DIR / "model_weights.json"))
         print(f"📂 Model loaded — vocab={_TOK.vocab_size}, params={_MODEL.param_count}", file=sys.stderr)
 
 
@@ -124,7 +140,10 @@ def _known_questions() -> set:
     if _CORPUS_Q is None:
         _CORPUS_Q = set()
         try:
-            with open(NAMI_LM / "data" / "phase0_qa.jsonl", encoding="utf-8") as f:
+            qa = MODEL_DIR / "phase0_qa.jsonl"
+            if not qa.exists():
+                qa = NAMI_LM / "data" / "phase0_qa.jsonl"
+            with open(qa, encoding="utf-8") as f:
                 for line in f:
                     _CORPUS_Q.add(json.loads(line)["q"])
         except Exception as e:                                  # noqa: BLE001
