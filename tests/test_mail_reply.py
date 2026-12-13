@@ -32,6 +32,16 @@ Nami 是誰？
 [Agent mail. Status never wakes: ...]"""
 
 
+MAIL_REAL = """──── From: ORCA_SESSION_ID:1684DF50-04BB-4927-B909-A7BAF10CF494 (orca_session_id:1684df50-04bb-4927-b909-a7baf10cf494) (question) ────
+Subject: Nami是誰？
+妳是誰？
+[Payload: {"botRequest":{"from":"Nami","for":"your owner","kind":"question: answer it; the job stays theirs","answer":"orca orchestration reply --id msg_c66f5d36cebb --body '<your answer>'"}}]
+[Reply: orca orchestration reply --id msg_c66f5d36cebb --from orca_session_id:f967ae52-7d27-44ca-b4cb-cb4ad11ff374 --body '...']
+────────────────────────────────────────────────────────────
+
+[Agent mail. Status never wakes: put where your work stands on your item (bot) or task (worker), and read theirs there.]"""
+
+
 def req(*msgs, tools=(BASH, READ), stream=False):
     return {"model": "nami-lm", "stream": stream, "tools": list(tools),
             "messages": [{"role": "system", "content": "You are opencode. " * 500},
@@ -77,6 +87,24 @@ out = subprocess.run(["bash", "-c", "printf %s " + q], capture_output=True,
 check("quote round-trip", out.startswith("it's \"x\" $(rm -rf ~) `id` line2"), out[:40])
 check("length capped", len(out) <= srv.MAX_REPLY_CHARS, str(len(out)))
 check("no newline/control", all(ord(c) >= 32 for c in out))
+
+# 3b. real Orca bot mail (recorded 2026-12-14): --from echoed, question from body
+kind, (name, args) = srv.plan(req({"role": "user", "content": "Nami是誰？"},
+                                  {"role": "assistant", "content": "厲害的AI工程師夥伴"},
+                                  {"role": "user", "content": MAIL_REAL}, stream=True))
+cmd = json.loads(args)["command"]
+check("real mail -> tool call with --from",
+      kind == "tool" and cmd.startswith("orca orchestration reply --id msg_c66f5d36cebb "
+                                        "--from orca_session_id:f967ae52-7d27-44ca-b4cb-cb4ad11ff374 --body '"), cmd)
+check("real mail question = first body line", cmd.endswith(srv.shell_quote(srv.answer("妳是誰？"))), cmd)
+call = {"id": "c2", "type": "function", "function": {"name": "bash", "arguments": args}}
+check("real mail final after tool result", srv.plan(req(
+    {"role": "user", "content": MAIL_REAL},
+    {"role": "assistant", "content": None, "tool_calls": [call]},
+    {"role": "tool", "tool_call_id": "c2", "content": "messageId=msg_1"}))[0] == "text")
+bad = MAIL_REAL.replace("--from orca_session_id:f967ae52-7d27-44ca-b4cb-cb4ad11ff374",
+                        "--from x;rm -rf ~")
+check("unsafe --from value -> no tool call", srv.plan(req({"role": "user", "content": bad}))[0] == "text")
 
 # 4. no tools -> plain answer; flag off -> plain answer; non-shell tools -> plain
 check("no tools -> text", srv.plan(req({"role": "user", "content": MAIL}, tools=()))[0] == "text")

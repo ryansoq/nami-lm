@@ -82,7 +82,10 @@ def _last_user_text(messages) -> str:
 # No other command is ever emitted.
 # ---------------------------------------------------------------------------
 MAIL_REPLY = os.environ.get("NAMI_MAIL_REPLY", "1") != "0"
-_REPLY_RE = re.compile(r"\[Reply: orca orchestration reply --id (msg_[0-9a-f]+) --body")
+# Orca writes "--from orca_session_id:<uuid>" between --id and --body for bots;
+# the value is echoed into the command, so only a safe charset is accepted.
+_REPLY_RE = re.compile(r"\[Reply: orca orchestration reply --id (msg_[0-9a-f]+)"
+                       r"(?: --from ([A-Za-z0-9_:.\-]+))? --body")
 _MAIL_HDR = re.compile(r"^─+\s*From:")
 MAX_REPLY_CHARS = 400
 _SHELL_NAMES = ("bash", "shell", "run_shell_command", "exec", "execute",
@@ -97,7 +100,9 @@ def _text_of(content) -> str:
 
 
 def _find_mail(messages):
-    """(msg_id, question, index of the user message) for the latest mail."""
+    """(msg_id, from_or_None, question, index of the user message) for the
+    latest mail. Question = first body line after Subject (skipping
+    [Payload: …]-style bracket lines), else the Subject."""
     for i in range(len(messages) - 1, -1, -1):
         m = messages[i]
         if not isinstance(m, dict) or m.get("role") != "user":
@@ -114,15 +119,14 @@ def _find_mail(messages):
         subject, body = "", []
         for ln in before[start:]:
             ln = ln.strip()
-            if not ln or ln.startswith("─"):
+            if not ln or ln.startswith("─") or ln.startswith("["):
                 continue
             if ln.lower().startswith("subject:"):
                 subject = ln.split(":", 1)[1].strip()
             else:
                 body.append(ln)
-        asks = [ln for ln in body if "？" in ln or "?" in ln]
-        question = (asks[0] if asks else subject or (body[0] if body else ""))
-        return hit.group(1), question, i
+        question = body[0] if body else subject
+        return hit.group(1), hit.group(2), question, i
     return None
 
 
@@ -142,7 +146,7 @@ def _shell_tool(tools):
 
 
 def _already_replied(messages, after: int, msg_id: str) -> bool:
-    needle = f"orchestration reply --id {msg_id} "
+    needle = f"orchestration reply --id {msg_id} "  # matches with or without --from
     called = set()
     for m in messages[after + 1:]:
         if not isinstance(m, dict):
@@ -166,16 +170,25 @@ def shell_quote(text: str) -> str:
 def plan(req):
     """("text", answer) or ("tool", (tool_name, arguments_json))."""
     messages = [m for m in (req.get("messages") or []) if isinstance(m, dict)]
-    if MAIL_REPLY and req.get("tools"):
-        mail = _find_mail(messages)
-        tool = _shell_tool(req.get("tools"))
+    tools = req.get("tools") or []
+    mail = _find_mail(messages) if MAIL_REPLY else None
+    tool = _shell_tool(tools) if MAIL_REPLY else None
+    # one diagnostic line per request so it is visible why the scaffold fired
+    print(f"[mail-scaffold] enabled={'yes' if MAIL_REPLY else 'no'} "
+          f"tools={'yes' if tools else 'no'}({len(tools)}) "
+          f"shell_tool={tool[0] if tool else 'none'} "
+          f"mail={mail[0] if mail else 'none'}"
+          f"{' from=' + mail[1] if mail and mail[1] else ''}",
+          file=sys.stderr, flush=True)
+    if MAIL_REPLY and tools:
         if mail and tool:
-            msg_id, question, idx = mail
+            msg_id, sender, question, idx = mail
             reply = answer(question[-MAX_PROMPT_CHARS:]) if question else "…"
             if _already_replied(messages, idx, msg_id):
                 return "text", reply
             name, props, required = tool
-            args = {"command": f"orca orchestration reply --id {msg_id} "
+            frm = f"--from {sender} " if sender else ""
+            args = {"command": f"orca orchestration reply --id {msg_id} {frm}"
                                f"--body {shell_quote(reply)}"}
             if "description" in props:
                 args["description"] = "Reply to Orca mail with the nami-lm answer"
