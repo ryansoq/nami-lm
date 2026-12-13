@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""
+One unattended nami-lm experiment: rebuild corpus → train (time-budgeted) →
+eval → keep the checkpoint only if it beats the best so far.
+
+    python nightly.py                      # 90-min training budget
+    python nightly.py --budget-min 5       # smoke test
+    python nightly.py --label hyp93-xyz    # tag the run in runs/history.jsonl
+
+Writes (all gitignored):
+    logs/nightly-<ts>.log      full synth + train + eval output
+    runs/history.jsonl         one JSON row per run
+    runs/best/                 best checkpoint: model_weights.json,
+                               tokenizer_vocab.json, phase0_qa.jsonl, result.json
+Prints one summary line at the end, e.g.
+    NIGHTLY 2026-12-14 02:00 KEEP stable 47/47 (best 46/47) strict 49/51 bpb 0.0412 ep 154 92m [nightly]
+
+Decision rule (journal 2026-08-07): stable axis first, then strict, then lower
+bpb. The repo-root model_weights.json is always left holding runs/best/ so
+web_chat / chat.py / eval.py keep serving the best model.
+
+Honors the STOP file (program.md §5.4): exits 0 with "PAUSED" while it exists,
+unless --ignore-stop. Corpus source is $NAMI_CLAWD, else ~/clawd, else D:/Nami.
+Exit code: 0 ran (KEEP or REVERT) or paused, 1 failure.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+LOGS, RUNS = HERE / "logs", HERE / "runs"
+BEST = RUNS / "best"
+ARTIFACTS = ("model_weights.json", "tokenizer_vocab.json")
+CORPUS = HERE / "data" / "phase0_qa.jsonl"
+
+
+def clawd_root() -> str | None:
+    for c in (os.environ.get("NAMI_CLAWD"), str(Path.home() / "clawd"), "D:/Nami"):
+        if c and Path(c).is_dir():
+            return c
+    return None
+
+
+def sh(cmd, log, env, timeout=None) -> int:
+    log.write(f"\n$ {' '.join(map(str, cmd))}\n")
+    log.flush()
+    return subprocess.run(cmd, cwd=HERE, env=env, stdout=log,
+                          stderr=subprocess.STDOUT, timeout=timeout).returncode
+
+
+def key(r: dict) -> tuple:
+    return (r.get("stable_total", -1), r.get("strict_total", -1),
+            -(r.get("bpb") if r.get("bpb") is not None else 1e9))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="one nightly nami-lm experiment")
+    ap.add_argument("--budget-min", type=float, default=90,
+                    help="training wall-clock budget in minutes (default 90)")
+    ap.add_argument("--cosine-epochs", type=int, default=60,
+                    help="LR cosine length in epochs (HYP71 sweet spot 60); "
+                         "0 = train.py's budget formula")
+    ap.add_argument("--label", default="nightly")
+    ap.add_argument("--seed", type=int, default=None, help="NAMI_SEED override")
+    ap.add_argument("--threads", default="4", help="OMP/BLAS threads (default 4)")
+    ap.add_argument("--no-synth", action="store_true",
+                    help="train on the existing data/phase0_qa.jsonl")
+    ap.add_argument("--ignore-stop", action="store_true")
+    a = ap.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")
+
+    if (HERE / "STOP").exists() and not a.ignore_stop:
+        print("NIGHTLY PAUSED — STOP file present (delete it, or --ignore-stop)")
+        return 0
+
+    LOGS.mkdir(exist_ok=True)
+    RUNS.mkdir(exist_ok=True)
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    log_path = LOGS / f"nightly-{ts}.log"
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1",
+               NAMI_TIME_BUDGET_MIN=str(a.budget_min),
+               OMP_NUM_THREADS=a.threads, OPENBLAS_NUM_THREADS=a.threads,
+               MKL_NUM_THREADS=a.threads)
+    if a.cosine_epochs:
+        env["NAMI_COSINE_EPOCHS"] = str(a.cosine_epochs)
+    if a.seed is not None:
+        env["NAMI_SEED"] = str(a.seed)
+    py = sys.executable
+    t0 = time.time()
+    result = {"ts": time.strftime("%Y-%m-%d %H:%M"), "label": a.label,
+              "budget_min": a.budget_min, "log": str(log_path.relative_to(HERE)),
+              "seed": int(env.get("NAMI_SEED", "42")),
+              "cosine_epochs": a.cosine_epochs}
+
+    with open(log_path, "w", encoding="utf-8") as log:
+        if not a.no_synth:
+            root = clawd_root()
+            if root:
+                env["NAMI_CLAWD"] = root
+            result["clawd"] = root
+            if sh([py, "-u", "synthesize_qa.py"], log, env, 600) != 0:
+                print(f"NIGHTLY FAIL synthesize_qa.py — see {log_path}")
+                return 1
+        result["corpus_md5"] = hashlib.md5(CORPUS.read_bytes()).hexdigest()[:10]
+
+        # Hard stop well past the budget in case training wedges.
+        rc = sh([py, "-u", "train.py", "--auto"], log, env,
+                timeout=a.budget_min * 60 * 1.5 + 1800)
+        if rc != 0:
+            print(f"NIGHTLY FAIL train.py rc={rc} — see {log_path}")
+            return 1
+
+        log.write("\n$ eval.py\n")
+        log.flush()
+        ev = subprocess.run([py, "-u", "eval.py"], cwd=HERE, env=env,
+                            capture_output=True, text=True, encoding="utf-8")
+        log.write(ev.stdout + ev.stderr)
+
+    text = log_path.read_text(encoding="utf-8")
+    m = re.search(r"^eval_summary=(\{.*\})$", text, re.M)
+    if not m:
+        print(f"NIGHTLY FAIL no eval_summary — see {log_path}")
+        return 1
+    summ = json.loads(m.group(1))
+    tot = re.findall(r"Total: [\d.]+s \| loss=([\d.]+) \| bpb=([\d.]+)", text)
+    vocab = re.search(r"Vocab: (\d+) tokens", text)
+    result.update({k: summ[k] for k in ("stable_total", "stable_all",
+                                        "strict_total", "all_total",
+                                        "any_hit_total")})
+    result["loss"], result["bpb"] = (float(tot[-1][0]), float(tot[-1][1])) if tot else (None, None)
+    try:  # train.py appends one row per run to experiments.jsonl
+        last = (HERE / "experiments.jsonl").read_text(encoding="utf-8").splitlines()[-1]
+        result["epochs"] = json.loads(last)["epochs"]
+    except (OSError, IndexError, ValueError, KeyError):
+        result["epochs"] = None
+    result["vocab"] = int(vocab.group(1)) if vocab else None
+    result["minutes"] = round((time.time() - t0) / 60, 1)
+
+    prev = None
+    if (BEST / "result.json").exists():
+        prev = json.loads((BEST / "result.json").read_text(encoding="utf-8"))
+    keep = prev is None or key(result) > key(prev)
+    result["verdict"] = "KEEP" if keep else "REVERT"
+    if prev and prev.get("corpus_md5") != result["corpus_md5"]:
+        result["note"] = "corpus changed since best"
+
+    if keep:
+        BEST.mkdir(exist_ok=True)
+        for f in ARTIFACTS:
+            shutil.copy2(HERE / f, BEST / f)
+        shutil.copy2(CORPUS, BEST / "phase0_qa.jsonl")
+        (BEST / "result.json").write_text(
+            json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    else:
+        # Put the best model (and its corpus, so eval/chat tokenizers match)
+        # back at the repo root; this run stays only in history + the log.
+        for f in ARTIFACTS:
+            shutil.copy2(BEST / f, HERE / f)
+        shutil.copy2(BEST / "phase0_qa.jsonl", CORPUS)
+
+    with open(RUNS / "history.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(result, ensure_ascii=False) + "\n")
+
+    best_s = (f"{prev['stable_total']}/{prev['stable_all']}" if prev else "none")
+    bpb_s = f"{result['bpb']:.4f}" if result["bpb"] is not None else "?"
+    print(f"NIGHTLY {result['ts']} {result['verdict']} "
+          f"stable {result['stable_total']}/{result['stable_all']} (best {best_s}) "
+          f"strict {result['strict_total']}/{result['all_total']} bpb {bpb_s} "
+          f"ep {result['epochs']} {result['minutes']:.0f}m "
+          f"[{a.label}] {result.get('note', '')}".rstrip())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

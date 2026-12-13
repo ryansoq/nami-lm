@@ -510,6 +510,12 @@ def train(epochs: int = 200, lr: float = 0.002,
     # = 0 (clamped to lr*0.01). Matches Llama-style cosine to 10% of peak.
     expected_epochs = (
         min(epochs, max(20, int(time_budget / 240))) if time_budget else epochs)  # HYP71: 360→240 divisor extends cosine schedule. Initial estimate; HYP73 adaptive recompute below refines it from measured sec/epoch.
+    # NAMI_COSINE_EPOCHS pins the cosine length directly. The formula above
+    # assumed the 16-core Linux box (240 min -> 60 ep); on slower machines a
+    # short budget would otherwise decay to the lr floor after ~20 ep.
+    if os.environ.get("NAMI_COSINE_EPOCHS"):
+        expected_epochs = min(epochs, int(os.environ["NAMI_COSINE_EPOCHS"]))
+    print(f"📐 cosine target: {expected_epochs} epochs")
     _cosine_recomputed = False  # HYP73: recompute expected_epochs once after warmup
 
     avg_loss = float("inf")
