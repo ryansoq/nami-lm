@@ -265,7 +265,23 @@ def main():
     s_x, s_s, s_p, s_m, s_n, s_v1 = _run_probes(model, tok, SOUL_PROBES,
                                                 "D. Soul layer", quiet)
 
+    # Stable axis (journal 2026-08-07): persona + extended + topic + the soul
+    # probes whose question is literally in the training corpus. The other
+    # soul probes are paraphrases whose score flips with the seed, so the
+    # decision metric leaves them out.
+    try:
+        with open(HERE / "data" / "phase0_qa.jsonl", encoding="utf-8") as f:
+            corpus_q = {json.loads(line)["q"] for line in f}
+    except OSError:
+        corpus_q = set()
+    soul_in = [(q, a) for q, a in SOUL_PROBES if q in corpus_q]
+    si_x, _, _, _, si_n, _ = _run_probes(model, tok, soul_in,
+                                         "D'. Soul in-distribution", True)
+
     summary = {
+        "stable_total": p_x + e_x + t_x + si_x,
+        "stable_all": p_n + e_n + t_n + si_n,
+        "soul_indist_strict": si_x, "soul_indist_total": si_n,
         # strict = honest "answer doesn't degen", strong = old any-hit-on-prefix
         "persona_strict": p_x, "persona_strong": p_s, "persona_partial": p_p,
         "persona_total": p_n,
@@ -300,6 +316,8 @@ def main():
               f"— headline metric (v2 detector, 2026-08-05)")
         print(f"📊 Strict-v1: {strict_v1}/{total}  — retired script-blind "
               f"detector, HYP44A..HYP89 series (history only)")
+        print(f"📊 Stable: {summary['stable_total']}/{summary['stable_all']}"
+              f"  — decision axis (persona+extended+topic+soul in-dist)")
         print(f"📊 Any-hit: {any_hit}/{total}  ({100.0*any_hit/total:.1f}%) "
               f"— legacy prefix-match")
         print("=" * 60)
