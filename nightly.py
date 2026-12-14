@@ -93,6 +93,13 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="one nightly nami-lm experiment")
     ap.add_argument("--budget-min", type=float, default=90,
                     help="training wall-clock budget in minutes (default 90)")
+    # Cosine length stays 60 epochs on the GPU too. HYP74 stretched the
+    # cosine over the whole budget (239 ep) and scored worse than the fixed
+    # 60 (strict 37 vs 38); cosine length has an optimum for d96 on this
+    # corpus, not "longer is better". With CL a 90-min run reaches 60 epochs
+    # in well under 10 minutes and spends the rest at the lr floor, which
+    # costs nothing but also gains little. The GPU's real win is that a
+    # cosine sweep (60/120/240) now fits in one night: pass --cosine-epochs.
     ap.add_argument("--cosine-epochs", type=int, default=60,
                     help="LR cosine length in epochs (HYP71 sweet spot 60); "
                          "0 = train.py's budget formula")

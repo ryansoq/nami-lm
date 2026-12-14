@@ -156,7 +156,9 @@ see [`ARCHITECTURE.md`](ARCHITECTURE.md) and learning-journal §10 at
 
 ## Running on Windows (no WSL, no GPU needed)
 
-nami-lm is pure NumPy, so it runs on CPU only and needs no torch, CUDA or DirectML.
+nami-lm is pure NumPy and needs no torch, CUDA or DirectML. Training uses an
+OpenCL GPU when `pyopencl` sees one (numpy-grad's CL backend, about 6x faster
+per step on an RX 6600 XT); chat, eval and the API server always run on CPU.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File setup_windows.ps1   # .venv + .deps/numpy-grad
@@ -191,7 +193,13 @@ schtasks /Create /TN nami-lm-nightly /SC DAILY /ST 02:00 /TR "\"C:\path\to\nami-
 
 Env knobs: `NAMI_CLAWD` (memory root), `NAMI_TIME_BUDGET_MIN`,
 `NAMI_COSINE_EPOCHS`, `NAMI_SEED`, `NAMI_MODEL_DIR` (which checkpoint
-chat/server load), `NUMPY_GRAD_PATH`.
+chat/server load), `NUMPY_GRAD_PATH`, `NAMI_DEVICE` (`cl` or `cpu` for
+training; default `cl` when pyopencl sees a GPU, else `cpu`; checkpoints are
+the same JSON either way).
+
+The summary also gets a `START` line when a run begins, a `DIED` line (written
+by the next run) for a run whose process tree was killed before it could
+finish, and a `CRASH` line with a traceback if `nightly.py` itself fails.
 
 ## Install
 

@@ -65,6 +65,38 @@ from numpy_grad.nn import (
 
 
 HERE = Path(__file__).parent
+
+
+def _gpu_visible() -> bool:
+    """True if pyopencl is installed and some OpenCL platform has a GPU."""
+    try:
+        import pyopencl as cl
+        platforms = cl.get_platforms()
+    except Exception:
+        return False
+    for p in platforms:
+        try:
+            if p.get_devices(device_type=cl.device_type.GPU):
+                return True
+        except Exception:   # this platform has no GPU (DEVICE_NOT_FOUND)
+            pass
+    return False
+
+
+def training_device() -> str:
+    """NAMI_DEVICE=cl|cpu for training. Default: cl when pyopencl sees a GPU.
+    Only train() uses it; eval/chat/web_chat/openai_server stay on CPU and
+    checkpoints are always written from host float32 arrays."""
+    dev = os.environ.get("NAMI_DEVICE", "").strip().lower()
+    if dev in ("", "auto"):
+        return "cl" if DTYPE == np.float32 and _gpu_visible() else "cpu"
+    if dev not in ("cl", "cpu"):
+        raise SystemExit(f"NAMI_DEVICE must be cl or cpu, got {dev!r}")
+    if dev == "cl" and DTYPE != np.float32:
+        raise SystemExit("NAMI_DEVICE=cl needs NAMI_DTYPE=float32")
+    return dev
+
+
 QA_CORPUS = HERE / "data" / "phase0_qa.jsonl"
 TOK_DIR = HERE / "tokenizer"
 
@@ -495,6 +527,14 @@ def train(epochs: int = 200, lr: float = 0.002,
         / max(sum(len(ids) for ids in encoded), 1)
     print(f"📐 avg_bytes/token = {avg_bpt:.2f}")
 
+    device = training_device()
+    if device == "cl":
+        numpy_grad.cl.enable("all")
+        model.to("cl")   # in place; AdamW below then keeps m/v on the device
+        print(f"🖥️  device: cl ({numpy_grad.cl.get_device()})")
+    else:
+        print("🖥️  device: cpu")
+
     opt = AdamW(model.parameters(), lr=lr, weight_decay=0.02)  # HYP64 REVERT — wd 0.03→0.02 restore; weight_decay lever proven wrong family (HYP63 0.05 +8% bpb degraded, HYP64 0.03 strict 35 = -4 from HYP61's 39).
 
     # Truncate sequences over max_seq_len, keep weights aligned (HYP30)
@@ -604,6 +644,13 @@ def train(epochs: int = 200, lr: float = 0.002,
             break
 
     elapsed = time.time() - start
+    steps = (epoch + 1) * n_batches_per_epoch
+    print(f"⚡ {device}: {epoch + 1} epochs, {1000 * elapsed / max(steps, 1):.1f} ms/step "
+          f"(~{steps} steps)")
+    if device == "cl":
+        # Probe, generate and save run on host arrays: same checkpoint format.
+        model.to("cpu")
+        numpy_grad.cl.disable()
     final_bpb = avg_loss / math.log(2) / avg_bpt
     print(f"\n⏱️  Total: {elapsed:.1f}s | loss={avg_loss:.4f} | bpb={final_bpb:.4f}")
 

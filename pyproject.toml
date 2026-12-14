@@ -31,6 +31,10 @@ dependencies = [
     "numpy-grad @ git+https://github.com/ryansoq/numpy-grad.git",
 ]
 
+[project.optional-dependencies]
+# OpenCL GPU training (NAMI_DEVICE=cl); inference never needs it.
+gpu = ["pyopencl"]
+
 [project.urls]
 Homepage = "https://github.com/ryansoq/nami-lm"
 Architecture = "https://github.com/ryansoq/nami-lm/blob/main/ARCHITECTURE.md"
