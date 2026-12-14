@@ -35,7 +35,19 @@ for _ng in (os.environ.get("NUMPY_GRAD_PATH", ""),
         if _ng not in sys.path:
             sys.path.insert(0, _ng)
         break
+import numpy_grad
 from numpy_grad import Tensor
+
+# Parameter dtype. float32 is ~2x faster than float64 with the same maths
+# (10-min A/B: 26 vs 13 epochs). NAMI_DTYPE=float64 restores the old dtype.
+# Set at import time so train.py, eval, chat, web_chat and openai_server all
+# build and load the model in the same dtype.
+_DTYPES = {"float32": np.float32, "float64": np.float64}
+_dt = os.environ.get("NAMI_DTYPE", "float32").strip().lower()
+if _dt not in _DTYPES:
+    raise SystemExit(f"NAMI_DTYPE must be float32 or float64, got {_dt!r}")
+DTYPE = _DTYPES[_dt]
+numpy_grad.set_default_dtype(DTYPE)
 from numpy_grad.nn import (
     AdamW,
     Embedding,
@@ -363,35 +375,39 @@ class GPTMini(Module):
             state = json.load(f)
         cfg = state["config"]
         m = cls(**cfg)
-        m.token_emb.weight.data = np.array(state["token_emb"])
-        m.pos_emb.data = np.array(state["pos_emb"])
+        # Checkpoints are JSON (float64 text); cast to the parameter dtype
+        # so a float64-trained checkpoint loads fine into a float32 model.
+        _dt = m.token_emb.weight.data.dtype
+        _arr = lambda v: np.asarray(v, dtype=_dt)
+        m.token_emb.weight.data = _arr(state["token_emb"])
+        m.pos_emb.data = _arr(state["pos_emb"])
         # HYP22: out_proj null = tied with token_emb (no separate weight)
         if state.get("out_proj") is not None and m.out_proj is not None:
-            m.out_proj.W.data = np.array(state["out_proj"])
-        m.head.layers[0].W.data = np.array(state["head_w1"])
-        m.head.layers[2].W.data = np.array(state["head_w2"])
+            m.out_proj.W.data = _arr(state["out_proj"])
+        m.head.layers[0].W.data = _arr(state["head_w1"])
+        m.head.layers[2].W.data = _arr(state["head_w2"])
         for b, st in zip(m.blocks, state["blocks"]):
             # HYP21: tolerate bias=None (loaded as null in JSON)
             def _maybe_set(target, key):
                 v = st.get(key)
                 if v is None or target is None:
                     return
-                target.data = np.array(v)
-            b.ln1.gamma.data = np.array(st["ln1_g"])
+                target.data = _arr(v)
+            b.ln1.gamma.data = _arr(st["ln1_g"])
             _maybe_set(getattr(b.ln1, "beta", None), "ln1_b")
-            b.ln2.gamma.data = np.array(st["ln2_g"])
+            b.ln2.gamma.data = _arr(st["ln2_g"])
             _maybe_set(getattr(b.ln2, "beta", None), "ln2_b")
-            b.mha.Wq.W.data = np.array(st["Wq"])
-            b.mha.Wk.W.data = np.array(st["Wk"])
-            b.mha.Wv.W.data = np.array(st["Wv"])
-            b.mha.Wo.W.data = np.array(st["Wo"])
+            b.mha.Wq.W.data = _arr(st["Wq"])
+            b.mha.Wk.W.data = _arr(st["Wk"])
+            b.mha.Wv.W.data = _arr(st["Wv"])
+            b.mha.Wo.W.data = _arr(st["Wo"])
             _maybe_set(b.mha.Wq.b, "Wq_b")
             _maybe_set(b.mha.Wk.b, "Wk_b")
             _maybe_set(b.mha.Wv.b, "Wv_b")
             _maybe_set(b.mha.Wo.b, "Wo_b")
-            b.ff.w1.W.data = np.array(st["ff_w1"])
-            b.ff.gate.W.data = np.array(st["ff_gate"])
-            b.ff.w2.W.data = np.array(st["ff_w2"])
+            b.ff.w1.W.data = _arr(st["ff_w1"])
+            b.ff.gate.W.data = _arr(st["ff_gate"])
+            b.ff.w2.W.data = _arr(st["ff_w2"])
         print(f"📂 Model loaded from {path}")
         return m
 
@@ -644,6 +660,7 @@ def train(epochs: int = 200, lr: float = 0.002,
             "tokenizer": tokenizer.name,
             "corpus_chunks": len(corpus),
             "BATCH_SIZE": BATCH_SIZE,
+            "dtype": np.dtype(DTYPE).name,
         },
     }
     with open(HERE / "experiments.jsonl", "a", encoding="utf-8") as f:

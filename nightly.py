@@ -97,7 +97,8 @@ def main() -> int:
     result = {"ts": time.strftime("%Y-%m-%d %H:%M"), "label": a.label,
               "budget_min": a.budget_min, "log": str(log_path.relative_to(HERE)),
               "seed": int(env.get("NAMI_SEED", "42")),
-              "cosine_epochs": a.cosine_epochs}
+              "cosine_epochs": a.cosine_epochs,
+              "dtype": env.get("NAMI_DTYPE", "float32")}
 
     with open(log_path, "w", encoding="utf-8") as log:
         if not a.no_synth:
