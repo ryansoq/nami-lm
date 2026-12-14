@@ -22,6 +22,13 @@ web_chat / chat.py / eval.py keep serving the best model.
 Honors the STOP file (program.md §5.4): exits 0 with "PAUSED" while it exists,
 unless --ignore-stop. Corpus source is $NAMI_CLAWD, else ~/clawd, else D:/Nami.
 Exit code: 0 ran (KEEP or REVERT) or paused, 1 failure.
+
+Silent deaths (2026-12-14): a run whose whole process tree is killed from
+outside (machine crash, a tool killing its process tree) cannot log anything.
+So the summary gets a START line before training, runs/current.json records the
+run while it is in flight, and the next nightly prints a DIED line for a run
+that never finished. train.py runs with faulthandler so a native crash still
+leaves a stack in the log.
 """
 import argparse
 import hashlib
@@ -32,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -39,6 +47,27 @@ LOGS, RUNS = HERE / "logs", HERE / "runs"
 BEST = RUNS / "best"
 ARTIFACTS = ("model_weights.json", "tokenizer_vocab.json")
 CORPUS = HERE / "data" / "phase0_qa.jsonl"
+CURRENT = RUNS / "current.json"   # present only while a run is in flight
+
+
+def report_unfinished() -> None:
+    """A run that left runs/current.json behind died without a summary line."""
+    try:
+        cur = json.loads(CURRENT.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    log = HERE / cur.get("log", "")
+    last, mtime = "", "?"
+    try:
+        lines = [l for l in log.read_text(encoding="utf-8").splitlines() if l.strip()]
+        last = lines[-1].strip()[:120] if lines else ""
+        mtime = time.strftime("%H:%M", time.localtime(log.stat().st_mtime))
+    except OSError:
+        pass
+    print(f"NIGHTLY {cur.get('ts', '?')} DIED [{cur.get('label', '?')}] "
+          f"pid {cur.get('pid')} log {cur.get('log')} last write {mtime}: {last}",
+          flush=True)
+    CURRENT.unlink(missing_ok=True)
 
 
 def clawd_root() -> str | None:
@@ -69,7 +98,9 @@ def main() -> int:
                          "0 = train.py's budget formula")
     ap.add_argument("--label", default="nightly")
     ap.add_argument("--seed", type=int, default=None, help="NAMI_SEED override")
-    ap.add_argument("--threads", default="4", help="OMP/BLAS threads (default 4)")
+    ap.add_argument("--threads", default="3",
+                    help="OMP/BLAS threads (default 3: two machine-check crashes "
+                         "on 2026-12-14 came under full CPU load)")
     ap.add_argument("--no-synth", action="store_true",
                     help="train on the existing data/phase0_qa.jsonl")
     ap.add_argument("--ignore-stop", action="store_true")
@@ -82,9 +113,11 @@ def main() -> int:
 
     LOGS.mkdir(exist_ok=True)
     RUNS.mkdir(exist_ok=True)
+    report_unfinished()
     ts = time.strftime("%Y%m%d-%H%M%S")
     log_path = LOGS / f"nightly-{ts}.log"
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1",
+               PYTHONFAULTHANDLER="1",
                NAMI_TIME_BUDGET_MIN=str(a.budget_min),
                OMP_NUM_THREADS=a.threads, OPENBLAS_NUM_THREADS=a.threads,
                MKL_NUM_THREADS=a.threads)
@@ -92,7 +125,6 @@ def main() -> int:
         env["NAMI_COSINE_EPOCHS"] = str(a.cosine_epochs)
     if a.seed is not None:
         env["NAMI_SEED"] = str(a.seed)
-    py = sys.executable
     t0 = time.time()
     result = {"ts": time.strftime("%Y-%m-%d %H:%M"), "label": a.label,
               "budget_min": a.budget_min, "log": str(log_path.relative_to(HERE)),
@@ -100,6 +132,19 @@ def main() -> int:
               "cosine_epochs": a.cosine_epochs,
               "dtype": env.get("NAMI_DTYPE", "float32")}
 
+    print(f"NIGHTLY {result['ts']} START [{a.label}] pid {os.getpid()} "
+          f"budget {a.budget_min:g}m threads {a.threads} log {result['log']}",
+          flush=True)
+    CURRENT.write_text(json.dumps({**result, "pid": os.getpid()},
+                                  ensure_ascii=False), encoding="utf-8")
+    try:
+        return run(a, result, env, log_path, t0)
+    finally:
+        CURRENT.unlink(missing_ok=True)
+
+
+def run(a, result, env, log_path, t0) -> int:
+    py = sys.executable
     with open(log_path, "w", encoding="utf-8") as log:
         if not a.no_synth:
             root = clawd_root()
@@ -180,4 +225,12 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        rc = main()
+    except SystemExit:
+        raise
+    except BaseException:
+        print(f"NIGHTLY {time.strftime('%Y-%m-%d %H:%M')} CRASH nightly.py\n"
+              + traceback.format_exc().rstrip(), flush=True)
+        rc = 1
+    sys.exit(rc)
