@@ -43,6 +43,9 @@ CLAWD = Path(os.environ.get("NAMI_CLAWD", str(Path.home() / "clawd")))  # Nami m
 import os
 DIALOGUE_WEIGHT = float(os.environ.get("NAMI_DIALOGUE_WEIGHT", "3.0"))
 OUT = Path(__file__).parent / "data" / "phase0_qa.jsonl"
+# "Who are you" asked of the model itself (the whole first question).
+_IDENTITY_Q = re.compile(r"(請問)?(妳|你)(是誰|是哪位|是什麼|叫什麼(名字)?|的名字(是|叫什麼)?)"
+                         r"|介紹一下(妳|你)自己|自我介紹(一下)?")
 
 
 # ---------------------------------------------------------------------------
@@ -418,6 +421,32 @@ def main():
             n_cur += 1
     print(f"  nami-lm-corpus → {n_cur} curated pairs (weight={DIALOGUE_WEIGHT}, "
           f"{n_replaced} older answers replaced, {n_bad} malformed rows skipped)")
+
+    # Identity (2026-12-15, Ryan): the model is nami-lm; Nami is her teacher.
+    # Older sources answer "who are you" as Nami ("妳是誰？"→"Nami", dialogue
+    # chunks like "妳是誰？？Nami 做什麼的？"), which pulled "妳是誰？" toward
+    # "Nami 做什麼的…". A pair whose question IS a who-are-you question gets the
+    # curated nami-lm answer; a multi-turn chunk that starts with one (and so
+    # carries the old "Nami" answer in its history) is dropped. Questions about
+    # Nami herself (Nami是誰？ …) are untouched.
+    id_answer = next((a for q, a in pairs if q == "妳是誰？"), None)
+    n_id_fixed = n_id_dropped = 0
+    if id_answer:
+        keep = []
+        for k, (q, a) in enumerate(pairs):
+            first, _, rest = q.partition("？")
+            if _IDENTITY_Q.fullmatch(first.strip()):
+                if rest.strip("？ "):
+                    n_id_dropped += 1
+                    continue
+                if a != id_answer:
+                    pairs[k] = (q, id_answer)
+                    n_id_fixed += 1
+            keep.append(k)
+        pairs = [pairs[k] for k in keep]
+        weighted = [weighted[k] for k in keep]
+    print(f"  identity → {n_id_fixed} who-are-you answers set to nami-lm, "
+          f"{n_id_dropped} multi-turn chunks built on the old answer dropped")
 
     # Exam hold-out: one paraphrase per teacher topic is never trained on,
     # so exam.py measures generalisation (see exam.holdout()).

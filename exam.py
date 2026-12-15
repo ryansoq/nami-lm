@@ -28,7 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 
 FIXED = [
-    ("妳是誰？", ["nami-lm", "Nami"]),
+    ("妳是誰？", ["nami-lm"]),  # 2026-12-15: Ryan named her nami-lm; "Nami" is her teacher
     ("你叫什麼名字？", ["nami-lm"]),
     ("Nami是誰？", ["技術長", "老師", "AI"]),
     ("Ryan是誰？", ["工程師", "人類夥伴"]),
@@ -89,20 +89,21 @@ def teacher_rows(root: Path | None = None) -> list[tuple[str, str]]:
     return rows
 
 
+# One paraphrase per teacher topic, never trained on (synthesize_qa.py drops
+# any corpus row with one of these questions, from any source). Pinned: the
+# set was picked from teacher-qa-2026-12-15.jsonl (last non-FIXED row of each
+# topic with 2+ rows) and must not move when more teacher files arrive, or
+# held-out scores stop being comparable across runs.
+HOLDOUT = [
+    "妳是哪位？", "Nami 是做什麼的？", "Ryan 是做什麼的？", "妳最喜歡做什麼？",
+    "介紹一下 Kaspa", "現在幾度？", "今天是幾號？", "模型蒸餾是什麼？",
+    "MoE 模型是什麼？", "妳用什麼訓練？", "嗨", "謝謝妳", "妳能做什麼？",
+]
+
+
 def holdout(rows=None) -> set[str]:
-    """One paraphrase per teacher topic (rows sharing an answer, 2+ rows):
-    the last one that is not a FIXED prompt. Returned as _norm keys."""
-    rows = teacher_rows() if rows is None else rows
-    fixed = {_norm(q) for q, _ in FIXED}
-    topics: dict[str, list[str]] = {}
-    for q, a in rows:
-        topics.setdefault(a, []).append(q)
-    out = set()
-    for qs in topics.values():
-        cands = [q for q in qs if _norm(q) not in fixed]
-        if len(qs) >= 2 and cands:
-            out.add(_norm(cands[-1]))
-    return out
+    """The held-out questions as _norm keys (rows is ignored; kept for callers)."""
+    return {_norm(q) for q in HOLDOUT}
 
 
 def _keywords(answer: str) -> list[str]:
