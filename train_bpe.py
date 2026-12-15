@@ -11,6 +11,7 @@ Usage:
 """
 
 import json
+from privacy import row_is_private
 import sys
 from pathlib import Path
 
@@ -31,6 +32,8 @@ def load_corpus_lines() -> list[str]:
             if not line:
                 continue
             d = json.loads(line)
+            if row_is_private(d):
+                continue
             if "text" in d:
                 lines.append(d["text"].strip())
                 continue

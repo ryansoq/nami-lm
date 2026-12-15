@@ -271,8 +271,10 @@ def main():
     # soul probes are paraphrases whose score flips with the seed, so the
     # decision metric leaves them out.
     try:
+        from privacy import row_is_private
         with open(HERE / "data" / "phase0_qa.jsonl", encoding="utf-8") as f:
-            corpus_q = {json.loads(line).get("q") for line in f} - {None}
+            corpus_q = {d.get("q") for d in map(json.loads, f)
+                        if not row_is_private(d)} - {None}
     except OSError:
         corpus_q = set()
     soul_in = [(q, a) for q, a in SOUL_PROBES if q in corpus_q]

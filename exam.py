@@ -198,6 +198,36 @@ def training_texts(root: Path | None = None) -> list[str]:
     return out
 
 
+_V2_INDEX = None
+
+
+def v2_collides(text: str, threshold: float = 0.7) -> bool:
+    """True if text equals or nearly equals an exam v2 question (same test as
+    overlap_v2). synthesize_qa.py drops such rows so v2 stays held out."""
+    global _V2_INDEX
+    if _V2_INDEX is None:
+        import exam2_items
+        plains = [_plain(q) for q, _, _ in exam2_items.all_items()]
+        idx: dict[str, list[set]] = {}
+        for p in plains:
+            b = _bigrams(p)
+            for g in b:
+                idx.setdefault(g, []).append(b)
+        _V2_INDEX = (set(plains), idx)
+    exact, idx = _V2_INDEX
+    p = _plain(text)
+    if not p or len(p) > 60:
+        return False
+    if p in exact:
+        return True
+    bt = _bigrams(p)
+    for g in bt:
+        for bq in idx.get(g, ()):
+            if len(bq & bt) / len(bq | bt) >= threshold:
+                return True
+    return False
+
+
 def overlap_v2(threshold: float = 0.7) -> list[tuple[str, str, float]]:
     """Exam v2 questions that equal (score 1.0) or nearly equal a training
     text: character-bigram Jaccard >= threshold on _plain() forms."""

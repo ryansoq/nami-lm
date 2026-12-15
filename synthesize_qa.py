@@ -461,6 +461,13 @@ def main():
           f"({len(held)} held-out questions)")
     pairs = [pairs[k] for k in keep]
     weighted = [weighted[k] for k in keep]
+    # Exam v2 hold-out (2026-12-16): drop rows whose question equals or nearly
+    # equals an exam v2 question (exam.v2_collides, the same test as
+    # `exam.py --v2 --check`), so v2 never measures memorisation.
+    keep = [k for k, (q, _) in enumerate(pairs) if not exam.v2_collides(q)]
+    print(f"  exam v2 hold-out → {len(pairs) - len(keep)} rows removed")
+    pairs = [pairs[k] for k in keep]
+    weighted = [weighted[k] for k in keep]
 
     total_bytes = sum(len(q.encode("utf-8")) + len(a.encode("utf-8"))
                       for q, a in pairs)
@@ -496,6 +503,18 @@ def main():
         print(f"  replay → {len(rep)} lines from {rpath}")
     print(f"  plain text → {len(texts)} rows (weight={TEXT_WEIGHT}, "
           f"NAMI_DAILY={'1' if DAILY else '0'})")
+
+    # Privacy (2026-12-16): never write a row that points at a private file or
+    # carries personal data (privacy.py), whatever memory file it came from.
+    from privacy import is_private
+    n_priv = sum(is_private(t) for t in texts) + sum(is_private(q, a) for q, a in pairs)
+    texts = [t for t in texts if not is_private(t)]
+    n_v2 = sum(exam.v2_collides(t) for t in texts)
+    texts = [t for t in texts if not exam.v2_collides(t)]
+    print(f"  exam v2 hold-out → {n_v2} plain-text rows removed")
+    kept = [(p, w) for p, w in zip(pairs, weighted) if not is_private(*p)]
+    pairs, weighted = [p for p, _ in kept], [w for _, w in kept]
+    print(f"  privacy → {n_priv} rows removed")
 
     with open(OUT, "w", encoding="utf-8") as f:
         for t in texts:

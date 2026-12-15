@@ -37,6 +37,7 @@ for _ng in (os.environ.get("NUMPY_GRAD_PATH", ""),
         break
 import numpy_grad
 from numpy_grad import Tensor
+from privacy import row_is_private
 
 # Parameter dtype. float32 is ~2x faster than float64 with the same maths
 # (10-min A/B: 26 vs 13 epochs). NAMI_DTYPE=float64 restores the old dtype.
@@ -148,6 +149,8 @@ def load_corpus() -> tuple[list[str], list[float]]:
             if not line:
                 continue
             d = json.loads(line)
+            if row_is_private(d):  # privacy.py: old corpus copies included
+                continue
             if "text" in d:  # plain sentence (daily-*.txt): no question
                 out.append(f"{d['text'].strip()}{EOS}")
                 weights.append(float(d.get("w", 1.0)))

@@ -143,10 +143,12 @@ def _known_questions() -> set:
             qa = MODEL_DIR / "phase0_qa.jsonl"
             if not qa.exists():
                 qa = NAMI_LM / "data" / "phase0_qa.jsonl"
+            from privacy import row_is_private
             with open(qa, encoding="utf-8") as f:
                 for line in f:
-                    q = json.loads(line).get("q")
-                    if q:  # plain-text rows have no question
+                    d = json.loads(line)
+                    q = d.get("q")
+                    if q and not row_is_private(d):  # plain-text rows have no question
                         _CORPUS_Q.add(q)
         except Exception as e:                                  # noqa: BLE001
             print(f"⚠️  could not read corpus questions ({e}); "
