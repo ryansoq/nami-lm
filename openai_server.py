@@ -16,11 +16,12 @@ max_tokens, tools, ...) are accepted and ignored. Model/checkpoint selection
 follows web_chat.py ($NAMI_MODEL_DIR, else runs/best/, else repo root).
 
 Orca mail scaffold (on by default, NAMI_MAIL_REPLY=0 disables): if the request
-offers a shell tool and the user turn holds an Orca mail with a
+offers a shell tool and the latest user message is an Orca mail with a
 "[Reply: orca orchestration reply --id msg_…" line, the response is one tool
 call running `orca orchestration reply --id <id> --body '<answer>'`; after the
 tool result comes back, a plain final message. See plan() below and
-tests/test_mail_reply.py.
+tests/test_mail_reply.py. Orca/OpenCode wrapping is stripped before the model
+sees a question (user_says); see tests/test_prompt_extract.py.
 """
 import argparse
 import json
@@ -47,27 +48,69 @@ MAX_PROMPT_CHARS = 48  # nami-lm context is 64 tokens incl. the answer
 _TAG_BLOCK = re.compile(r"<([A-Za-z_][\w-]*)[^>]*>.*?</\1>", re.S)
 
 
-def _last_user_text(messages) -> str:
-    """The question nami-lm should answer: the last user message only.
+# Orca/OpenCode wrapping around what the person actually typed (bot chats):
+#   [Orca: …] / [Agent mail. …] / [Payload: …] / [Reply: …] notes (may span lines)
+#   <<< … >>> data blocks (memory, other chats), "Orca: …" lines
+#   <system-reminder>…</system-reminder>-style tagged blocks
+#   ──── From: … ──── mail blocks: the question is the first body line
+_NOTE = re.compile(r"^\[(?:Orca|Agent mail|Payload|Reply)\b.*?\]\s*$", re.M | re.S)
+_DATA_BLOCK = re.compile(r"^<<<[ \t]*$.*?^>>>[ \t]*$", re.M | re.S)
+_MAIL_HDR = re.compile(r"^─+\s*From:")
 
-    Agent clients (OpenCode etc.) send a huge system prompt, tool schemas and
-    wrap user turns in <system-reminder>-style blocks. nami-lm is a 64-token
-    single-turn Q&A model, so drop system/assistant/tool messages, drop
-    tagged blocks, keep the last non-empty line, and cap its length (keeping
-    the end, where the question is). Previous turns are not prepended:
-    multi-turn context scored worse than single-turn (journal, phase 9)."""
+
+def _mail_question(text: str) -> str | None:
+    """Question of the last "──── From: …" mail block in text: the first body
+    line after Subject (skipping [Payload: …]-style bracket lines), else the
+    Subject. None if text holds no mail block."""
+    lines = text.splitlines()
+    hdrs = [k for k, ln in enumerate(lines) if _MAIL_HDR.match(ln.strip())]
+    if not hdrs:
+        return None
+    subject, body = "", []
+    for ln in lines[hdrs[-1] + 1:]:
+        ln = ln.strip()
+        if ln.startswith("─"):  # closing rule: end of the mail block
+            break
+        if not ln or ln.startswith("["):
+            continue
+        if ln.lower().startswith("subject:"):
+            subject = ln.split(":", 1)[1].strip()
+        else:
+            body.append(ln)
+    return body[0] if body else subject
+
+
+def user_says(text: str) -> str:
+    """What the person actually said in one user message, without the
+    Orca/OpenCode wrapping. Falls back to the last non-empty line."""
+    text = _TAG_BLOCK.sub("", text or "")
+    q = _mail_question(text)
+    if q:
+        return q
+    stripped = _NOTE.sub("", _DATA_BLOCK.sub("", text))
+    lines = [ln.strip() for ln in stripped.splitlines()
+             if ln.strip() and not ln.strip().startswith("Orca: ")]
+    if not lines:  # nothing but wrapping: keep the old behaviour
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return lines[-1] if lines else ""
+
+
+def _last_user_text(messages) -> str:
+    """The question nami-lm should answer, from the last user message only.
+
+    Agent clients (OpenCode as the Orca bot) send a huge system prompt, tool
+    schemas and the whole chat history, and Orca wraps the person's words in
+    notes, data blocks and mail headers (see user_says). nami-lm is a 64-token
+    single-turn Q&A model, so only the last user message counts, only the
+    person's own line is kept, and it is capped (keeping the end, where the
+    question is). Previous turns are not prepended: multi-turn context scored
+    worse than single-turn (journal, phase 9)."""
     for m in reversed(messages or []):
         if not isinstance(m, dict) or m.get("role") != "user":
             continue
-        c = m.get("content")
-        if isinstance(c, list):  # [{"type":"text","text":...}, {"type":"image_url"...}]
-            c = "\n".join(p.get("text", "") for p in c
-                          if isinstance(p, dict) and p.get("type", "text") == "text")
-        c = _TAG_BLOCK.sub("", c if isinstance(c, str) else "")
-        lines = [ln.strip() for ln in c.splitlines() if ln.strip()]
-        if not lines:
-            continue
-        return lines[-1][-MAX_PROMPT_CHARS:]
+        q = user_says(_text_of(m.get("content")))
+        if q:
+            return q[-MAX_PROMPT_CHARS:]
     return ""
 
 # ---------------------------------------------------------------------------
@@ -86,7 +129,6 @@ MAIL_REPLY = os.environ.get("NAMI_MAIL_REPLY", "1") != "0"
 # the value is echoed into the command, so only a safe charset is accepted.
 _REPLY_RE = re.compile(r"\[Reply: orca orchestration reply --id (msg_[0-9a-f]+)"
                        r"(?: --from ([A-Za-z0-9_:.\-]+))? --body")
-_MAIL_HDR = re.compile(r"^─+\s*From:")
 MAX_REPLY_CHARS = 400
 _SHELL_NAMES = ("bash", "shell", "run_shell_command", "exec", "execute",
                 "terminal", "run_terminal_cmd", "powershell")
@@ -100,9 +142,12 @@ def _text_of(content) -> str:
 
 
 def _find_mail(messages):
-    """(msg_id, from_or_None, question, index of the user message) for the
-    latest mail. Question = first body line after Subject (skipping
-    [Payload: …]-style bracket lines), else the Subject."""
+    """(msg_id, from_or_None, question, index) when the LATEST user message
+    is an Orca mail with a [Reply: …] line, else None.
+
+    Only the last user message counts: older, already-answered mails stay in
+    the chat history OpenCode resends every turn, and matching those made
+    every later chat turn answer the old mail's question."""
     for i in range(len(messages) - 1, -1, -1):
         m = messages[i]
         if not isinstance(m, dict) or m.get("role") != "user":
@@ -110,22 +155,9 @@ def _find_mail(messages):
         text = _text_of(m.get("content"))
         hits = list(_REPLY_RE.finditer(text))
         if not hits:
-            continue
+            return None
         hit = hits[-1]
-        before = text[:hit.start()].splitlines()
-        # the mail block starts at the last "──── From: …" header line
-        start = max((k for k, ln in enumerate(before) if _MAIL_HDR.match(ln.strip())),
-                    default=-1) + 1
-        subject, body = "", []
-        for ln in before[start:]:
-            ln = ln.strip()
-            if not ln or ln.startswith("─") or ln.startswith("["):
-                continue
-            if ln.lower().startswith("subject:"):
-                subject = ln.split(":", 1)[1].strip()
-            else:
-                body.append(ln)
-        question = body[0] if body else subject
+        question = _mail_question(_TAG_BLOCK.sub("", text[:hit.start()])) or ""
         return hit.group(1), hit.group(2), question, i
     return None
 
@@ -167,6 +199,12 @@ def shell_quote(text: str) -> str:
     return "'" + clean.replace("'", "'\\''") + "'"
 
 
+# Orca's nightly memory tidy-up asks for MEMORY.md blocks or exactly this line;
+# a Q&A model's free text there would be junk, so answer the safe no-op.
+_TIDY_UP = "Tidy-up: tidy your memory"
+TIDY_NOOP = "MEMORY.md unchanged"
+
+
 def plan(req):
     """("text", answer) or ("tool", (tool_name, arguments_json))."""
     messages = [m for m in (req.get("messages") or []) if isinstance(m, dict)]
@@ -196,6 +234,10 @@ def plan(req):
                 if r not in args:
                     return "text", reply
             return "tool", (name, json.dumps(args, ensure_ascii=False))
+    last = next((_text_of(m.get("content")) for m in reversed(messages)
+                 if m.get("role") == "user"), "")
+    if _TIDY_UP in last and TIDY_NOOP in last:
+        return "text", TIDY_NOOP
     q = _last_user_text(messages)
     if not q:
         raise ValueError("no user message")
