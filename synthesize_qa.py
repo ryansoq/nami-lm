@@ -387,6 +387,38 @@ def main():
     print(f"  DIALOGUES → {dialogue_turn_chunks} per-turn chunks "
           f"({dialogue_skipped_first} first-turn skipped on collision, weight=5.0)")
 
+    # Curated Q&A files (teacher answers, AI-news Q&A, ...) in
+    # <clawd>/memory/nami-lm-corpus/*.jsonl, one {"q", "a", ...} per line.
+    # Added like dialogue chunks: same {"q","a","w"} rows at DIALOGUE_WEIGHT.
+    # Extra fields (why, src) are dropped: the corpus is question -> answer
+    # only. A curated question that already exists replaces the old answer
+    # instead of adding a second, conflicting target (see HYP91 above).
+    n_cur = n_bad = n_replaced = 0
+    for path in sorted((CLAWD / "memory" / "nami-lm-corpus").glob("*.jsonl")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                q, a = row["q"].strip(), row["a"].strip()
+            except (ValueError, KeyError, TypeError, AttributeError):
+                n_bad += 1
+                continue
+            if not q or not a:
+                n_bad += 1
+                continue
+            if q in seen_q:
+                keep = [k for k, (pq, _) in enumerate(pairs) if pq != q]
+                n_replaced += len(pairs) - len(keep)
+                pairs = [pairs[k] for k in keep]
+                weighted = [weighted[k] for k in keep]
+            seen_q.add(q)
+            pairs.append((q, a))
+            weighted.append(DIALOGUE_WEIGHT)
+            n_cur += 1
+    print(f"  nami-lm-corpus → {n_cur} curated pairs (weight={DIALOGUE_WEIGHT}, "
+          f"{n_replaced} older answers replaced, {n_bad} malformed rows skipped)")
+
     total_bytes = sum(len(q.encode("utf-8")) + len(a.encode("utf-8"))
                       for q, a in pairs)
     print(f"\nTotal: {len(pairs)} Q&A pairs, "
