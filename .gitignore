@@ -18,3 +18,4 @@ state.json.bak-*
 logs/
 runs/
 data/gen_*.txt
+data/tinystories_zh/

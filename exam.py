@@ -16,6 +16,8 @@ accepted keyword (ASCII case-insensitive). Items:
 
     python exam.py                  # score runs/best (else the repo root)
     python exam.py <model_dir>      # dir with model_weights.json + tokenizer_vocab.json
+    python exam.py --v2 [dir]       # exam v2 (exam2_items.py, 400+ items)
+    python exam.py --v2 --check     # v2 items vs training data (exact + near-dup)
 
 Prints one line per item and `exam_summary={...}` at the end.
 """
@@ -160,11 +162,123 @@ def score(model_dir: Path, quiet: bool = False) -> dict:
     return res
 
 
+# --- Exam v2 (2026-12-16): exam2_items.py, 400+ items, run with --v2 ------
+
+def _plain(s: str) -> str:
+    """Normalisation for overlap checks: lowercase, 妳→你, no punctuation/space."""
+    s = s.lower().replace("妳", "你")
+    return "".join(c for c in s if c.isalnum())
+
+
+def _bigrams(s: str) -> set[str]:
+    return {s[i:i + 2] for i in range(len(s) - 1)} or {s}
+
+
+def training_texts(root: Path | None = None) -> list[str]:
+    """Every question / sentence nami-lm can be trained on: the corpus file,
+    the stage-1 and generated sentences, and the teacher memory folder."""
+    out = []
+    files = [HERE / "data" / "phase0_qa.jsonl", HERE / "data" / "stage1.jsonl",
+             HERE / "data" / "gen_sentences.txt"]
+    root = root or clawd_root()
+    if root:
+        files += sorted((root / "memory" / "nami-lm-corpus").glob("*"))
+    for f in files:
+        if not f.is_file():
+            continue
+        for line in f.read_text(encoding="utf-8").splitlines():
+            if f.suffix == ".jsonl":
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                out += [d[k] for k in ("q", "text", "a") if isinstance(d.get(k), str)]
+            elif line.strip():
+                out.append(line)
+    return out
+
+
+def overlap_v2(threshold: float = 0.7) -> list[tuple[str, str, float]]:
+    """Exam v2 questions that equal (score 1.0) or nearly equal a training
+    text: character-bigram Jaccard >= threshold on _plain() forms."""
+    import exam2_items
+    texts = {_plain(t) for t in training_texts()}
+    texts.discard("")
+    index: dict[str, list[str]] = {}
+    for t in texts:
+        if len(t) <= 60:  # long story lines cannot be near-duplicates of a question
+            for g in _bigrams(t):
+                index.setdefault(g, []).append(t)
+    hits = []
+    for q, _, _ in exam2_items.all_items():
+        p = _plain(q)
+        if p in texts:
+            hits.append((q, p, 1.0))
+            continue
+        bq = _bigrams(p)
+        best, best_t = 0.0, ""
+        for t in {t for g in bq for t in index.get(g, ())}:
+            bt = _bigrams(t)
+            j = len(bq & bt) / len(bq | bt)
+            if j > best:
+                best, best_t = j, t
+        if best >= threshold:
+            hits.append((q, best_t, round(best, 2)))
+    return hits
+
+
+def hit_v2(answer: str, keywords) -> bool:
+    """hit(), but an all-digit keyword must be a whole number in the answer."""
+    low = answer.lower()
+    for k in keywords:
+        if k.isdigit() and k.isascii():
+            if re.search(rf"(?<!\d){k}(?!\d)", low):
+                return True
+        elif k.lower() in low:
+            return True
+    return False
+
+
+def score_v2(model_dir: Path, quiet: bool = False) -> dict:
+    import numpy as np
+    import web_chat
+    import exam2_items
+    web_chat.MODEL_DIR = Path(model_dir)
+    web_chat._MODEL = web_chat._TOK = None
+    res = {"exam2_total": 0, "exam2_all": 0, "by_kind": {}, "answers": {}}
+    for q, kws, kind in exam2_items.all_items():
+        np.random.seed(0)
+        ans = web_chat.chat(q)
+        ok = hit_v2(ans, kws)
+        res["exam2_total"] += ok
+        res["exam2_all"] += 1
+        k = res["by_kind"].setdefault(kind.split("-")[0], [0, 0])
+        k[0] += ok
+        k[1] += 1
+        res["answers"][q] = ans
+        if not quiet:
+            print(f"  {'✅' if ok else '❌'} [{kind}] {q!r} → {ans!r}  (any of {kws})")
+    return res
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     d = Path(args[0]) if args else (
         HERE / "runs" / "best" if (HERE / "runs" / "best" / "model_weights.json").exists() else HERE)
+    if "--check" in sys.argv:  # exam v2 must never overlap the training data
+        hits = overlap_v2()
+        for q, t, j in hits:
+            print(f"  OVERLAP {j:.2f} {q!r} ~ {t!r}")
+        print(f"exam2 overlap: {len(hits)} item(s)")
+        return 1 if hits else 0
+    if "--v2" in sys.argv:
+        print(f"📝 exam v2 on {d}")
+        r = score_v2(d, quiet="--quiet" in sys.argv)
+        kinds = ", ".join(f"{k} {a}/{b}" for k, (a, b) in r["by_kind"].items())
+        print(f"📊 Exam v2: {r['exam2_total']}/{r['exam2_all']} ({kinds})")
+        print(f"exam2_summary={json.dumps(r, ensure_ascii=False)}")
+        return 0
     print(f"📝 exam on {d}")
     r = score(d, quiet="--quiet" in sys.argv)
     print(f"📊 Exam: {r['exam_total']}/{r['exam_all']} "
@@ -174,4 +288,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
