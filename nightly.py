@@ -18,7 +18,10 @@ Prints one summary line at the end, e.g.
 Decision rule (journal 2026-08-07): stable axis first, then strict, then lower
 bpb. Exam rule (2026-12-15): also KEEP when the exam score (exam.py: keyword
 hits on everyday prompts, teacher Q&A and held-out paraphrases) beats the best
-checkpoint's, with stable and strict each at most 1 below the best. Both
+checkpoint's, with stable and strict each at most 1 below the FLOOR: the
+highest stable / strict of any kept checkpoint since the 2026-12-15 probe fix
+(runs/floor.json). Measuring against the floor rather than the current best
+stops successive exam KEEPs from ratcheting them down (46, 45, 44, ...). Both
 checkpoints are examined in the same run, so the exam set always matches. The repo-root model_weights.json is always left holding runs/best/ so
 web_chat / chat.py / eval.py keep serving the best model.
 
@@ -48,6 +51,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 LOGS, RUNS = HERE / "logs", HERE / "runs"
 BEST = RUNS / "best"
+FLOOR = RUNS / "floor.json"  # highest kept stable/strict, the exam rule's floor
 ARTIFACTS = ("model_weights.json", "tokenizer_vocab.json")
 CORPUS = HERE / "data" / "phase0_qa.jsonl"
 CURRENT = RUNS / "current.json"   # present only while a run is in flight
@@ -216,12 +220,22 @@ def run(a, result, env, log_path, t0) -> int:
     if (BEST / "result.json").exists():
         prev = json.loads((BEST / "result.json").read_text(encoding="utf-8"))
     keep = prev is None or key(result) > key(prev)
+    floor = json.loads(FLOOR.read_text(encoding="utf-8")) if FLOOR.exists() else {}
+    f_stable = max(floor.get("stable_total", -1), (prev or {}).get("stable_total", -1))
+    f_strict = max(floor.get("strict_total", -1), (prev or {}).get("strict_total", -1))
+    result["floor"] = [f_stable, f_strict]
     en, eb = result.get("exam_new"), result.get("exam_best")
     if (not keep and prev and en and eb and en[0] > eb[0]
-            and result["stable_total"] >= prev["stable_total"] - 1
-            and result["strict_total"] >= prev["strict_total"] - 1):
+            and result["stable_total"] >= f_stable - 1
+            and result["strict_total"] >= f_strict - 1):
         keep = True
         result["keep_rule"] = "exam"
+    if keep:  # the floor only ever rises
+        FLOOR.write_text(json.dumps({
+            "stable_total": max(f_stable, result["stable_total"]),
+            "strict_total": max(f_strict, result["strict_total"]),
+            "updated": result["ts"], "from": result["label"]},
+            ensure_ascii=False, indent=1), encoding="utf-8")
     result["verdict"] = "KEEP" if keep else "REVERT"
     if prev and prev.get("corpus_md5") != result["corpus_md5"]:
         result["note"] = "corpus changed since best"

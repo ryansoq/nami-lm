@@ -462,7 +462,7 @@ TIME_BUDGET = int(float(os.environ.get("NAMI_TIME_BUDGET_MIN", "240")) * 60)  # 
 # with the matching answer. (Phase 4 will turn this into the full
 # eval framework.)
 PERSONA_PROBES = [
-    ("妳是誰？", "Nami"),
+    ("妳是誰？", "nami-lm"),  # 2026-12-15: Ryan named her nami-lm (Nami is her teacher)
     ("Nami是誰？", "厲害的"),
     ("Ryan是誰？", "Nami"),
     ("Kaspa是什麼？", "基於"),
