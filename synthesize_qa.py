@@ -419,6 +419,16 @@ def main():
     print(f"  nami-lm-corpus → {n_cur} curated pairs (weight={DIALOGUE_WEIGHT}, "
           f"{n_replaced} older answers replaced, {n_bad} malformed rows skipped)")
 
+    # Exam hold-out: one paraphrase per teacher topic is never trained on,
+    # so exam.py measures generalisation (see exam.holdout()).
+    import exam
+    held = exam.holdout(exam.teacher_rows(CLAWD))
+    keep = [k for k, (q, _) in enumerate(pairs) if q.strip().rstrip("?？") not in held]
+    print(f"  exam hold-out → {len(pairs) - len(keep)} rows removed "
+          f"({len(held)} held-out questions)")
+    pairs = [pairs[k] for k in keep]
+    weighted = [weighted[k] for k in keep]
+
     total_bytes = sum(len(q.encode("utf-8")) + len(a.encode("utf-8"))
                       for q, a in pairs)
     print(f"\nTotal: {len(pairs)} Q&A pairs, "

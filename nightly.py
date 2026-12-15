@@ -16,7 +16,10 @@ Prints one summary line at the end, e.g.
     NIGHTLY 2026-12-14 02:00 KEEP stable 47/47 (best 46/47) strict 49/51 bpb 0.0412 ep 154 92m [nightly]
 
 Decision rule (journal 2026-08-07): stable axis first, then strict, then lower
-bpb. The repo-root model_weights.json is always left holding runs/best/ so
+bpb. Exam rule (2026-12-15): also KEEP when the exam score (exam.py: keyword
+hits on everyday prompts, teacher Q&A and held-out paraphrases) beats the best
+checkpoint's, with stable and strict each at most 1 below the best. Both
+checkpoints are examined in the same run, so the exam set always matches. The repo-root model_weights.json is always left holding runs/best/ so
 web_chat / chat.py / eval.py keep serving the best model.
 
 Honors the STOP file (program.md §5.4): exits 0 with "PAUSED" while it exists,
@@ -176,6 +179,19 @@ def run(a, result, env, log_path, t0) -> int:
                             capture_output=True, text=True, encoding="utf-8")
         log.write(ev.stdout + ev.stderr)
 
+        # Exam axis: the new checkpoint (repo root) and runs/best, same items.
+        for tag, d in (("new", HERE), ("best", BEST)):
+            if not (d / "model_weights.json").exists():
+                continue
+            ex = subprocess.run([py, "-u", "exam.py", str(d)], cwd=HERE, env=env,
+                                capture_output=True, text=True, encoding="utf-8")
+            log.write(f"\n$ exam.py {d}  [{tag}]\n" + ex.stdout + ex.stderr)
+            m = re.search(r"^exam_summary=(\{.*\})$", ex.stdout, re.M)
+            if m:
+                e = json.loads(m.group(1))
+                result[f"exam_{tag}"] = [e["exam_total"], e["exam_all"]]
+                result[f"exam_{tag}_holdout"] = [e["exam_holdout"], e["exam_holdout_all"]]
+
     text = log_path.read_text(encoding="utf-8")
     m = re.search(r"^eval_summary=(\{.*\})$", text, re.M)
     if not m:
@@ -200,6 +216,12 @@ def run(a, result, env, log_path, t0) -> int:
     if (BEST / "result.json").exists():
         prev = json.loads((BEST / "result.json").read_text(encoding="utf-8"))
     keep = prev is None or key(result) > key(prev)
+    en, eb = result.get("exam_new"), result.get("exam_best")
+    if (not keep and prev and en and eb and en[0] > eb[0]
+            and result["stable_total"] >= prev["stable_total"] - 1
+            and result["strict_total"] >= prev["strict_total"] - 1):
+        keep = True
+        result["keep_rule"] = "exam"
     result["verdict"] = "KEEP" if keep else "REVERT"
     if prev and prev.get("corpus_md5") != result["corpus_md5"]:
         result["note"] = "corpus changed since best"
@@ -225,7 +247,10 @@ def run(a, result, env, log_path, t0) -> int:
     bpb_s = f"{result['bpb']:.4f}" if result["bpb"] is not None else "?"
     print(f"NIGHTLY {result['ts']} {result['verdict']} "
           f"stable {result['stable_total']}/{result['stable_all']} (best {best_s}) "
-          f"strict {result['strict_total']}/{result['all_total']} bpb {bpb_s} "
+          f"strict {result['strict_total']}/{result['all_total']} "
+          f"exam {'/'.join(map(str, result.get('exam_new') or ['?']))} "
+          f"(best {'/'.join(map(str, result.get('exam_best') or ['?']))}"
+          f"{', exam rule' if result.get('keep_rule') == 'exam' else ''}) bpb {bpb_s} "
           f"ep {result['epochs']} {result['minutes']:.0f}m "
           f"[{a.label}] {result.get('note', '')}".rstrip())
     return 0
