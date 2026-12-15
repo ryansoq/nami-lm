@@ -487,6 +487,15 @@ def main():
             if any(t.startswith(h) for h in held):
                 continue
             texts.append(t)
+    # NAMI_REPLAY=<txt>:<n>: n random lines of a sentence file (stage-2 replay).
+    if os.environ.get("NAMI_REPLAY"):
+        import random
+        rpath, rn = os.environ["NAMI_REPLAY"].rsplit(":", 1)
+        rlines = [ln.strip() for ln in Path(rpath).read_text(encoding="utf-8").splitlines()
+                  if ln.strip()]
+        rep = random.Random(0).sample(rlines, min(int(rn), len(rlines)))
+        texts += [t for t in rep if not any(t.startswith(h) for h in held)]
+        print(f"  replay → {len(rep)} lines from {rpath}")
     print(f"  plain text → {len(texts)} rows (weight={TEXT_WEIGHT}, "
           f"NAMI_DAILY={'1' if DAILY else '0'})")
 

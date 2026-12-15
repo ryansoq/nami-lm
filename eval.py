@@ -249,7 +249,8 @@ def main():
         print("=" * 60)
 
     corpus, _ = load_corpus()
-    tok = BPETokenizer() if USE_BPE else WordTokenizer(corpus)
+    from train import make_tokenizer
+    tok = make_tokenizer(corpus)
     model = GPTMini.load(str(WEIGHTS))
     if model.vocab_size != tok.vocab_size:
         print(f"⚠️  vocab mismatch: model={model.vocab_size} "

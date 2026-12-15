@@ -98,6 +98,22 @@ def training_device() -> str:
 
 
 QA_CORPUS = HERE / "data" / "phase0_qa.jsonl"
+# Two-stage hooks (PRETRAIN_PLAN.md). All unset = the normal nightly run.
+#   NAMI_CORPUS  train on this jsonl instead of data/phase0_qa.jsonl
+#   NAMI_VOCAB   load this frozen tokenizer_vocab.json instead of building one
+#   NAMI_INIT    start from this model_weights.json (same config and vocab)
+#   NAMI_LR      peak learning rate (default 0.002)
+if os.environ.get("NAMI_CORPUS"):
+    QA_CORPUS = Path(os.environ["NAMI_CORPUS"])
+
+
+def make_tokenizer(corpus):
+    """BPE, else the frozen $NAMI_VOCAB, else a WordTokenizer built from corpus."""
+    if USE_BPE:
+        return BPETokenizer()
+    if os.environ.get("NAMI_VOCAB"):
+        return WordTokenizer.load(os.environ["NAMI_VOCAB"])
+    return WordTokenizer(corpus)
 TOK_DIR = HERE / "tokenizer"
 
 # HYP84: end-of-answer marker. Appended to every training sequence so the
@@ -497,7 +513,7 @@ def train(epochs: int = 200, lr: float = 0.002,
         tokenizer = BPETokenizer()
         print(f"📊 Vocab: {tokenizer.vocab_size} tokens (BPE — phase 1+)")
     else:
-        tokenizer = WordTokenizer(corpus)
+        tokenizer = make_tokenizer(corpus)
         print(f"📊 Vocab: {tokenizer.vocab_size} tokens (WordTokenizer — phase 0)")
 
     # Token-length stats so we know whether max_seq_len is sane.
@@ -532,6 +548,17 @@ def train(epochs: int = 200, lr: float = 0.002,
         d_model=d_model, d_ff=d_ff, num_heads=num_heads,
         num_layers=num_layers, max_seq_len=max_seq_len,
     )
+    if os.environ.get("NAMI_INIT"):  # stage 2: continue from saved weights
+        init = GPTMini.load(os.environ["NAMI_INIT"])
+        mine = (tokenizer.vocab_size, d_model, d_ff, num_heads, num_layers, max_seq_len)
+        theirs = (init.vocab_size, init.d_model, init.d_ff, init.num_heads,
+                  init.num_layers, init.max_seq_len)
+        if mine != theirs:
+            raise SystemExit(f"NAMI_INIT config {theirs} != this run {mine}")
+        model = init
+        print(f"🔁 init from {os.environ['NAMI_INIT']}")
+    if os.environ.get("NAMI_LR"):
+        lr = float(os.environ["NAMI_LR"])
     print(f"⚙️  d_model={d_model} d_ff={d_ff} heads={num_heads} "
           f"layers={num_layers} lr={lr}")
     print(f"📊 Params: {model.param_count:,}")
@@ -746,7 +773,7 @@ def _load_for_inference():
     if USE_BPE:
         tokenizer = BPETokenizer()
     else:
-        tokenizer = WordTokenizer(corpus)
+        tokenizer = make_tokenizer(corpus)
     model = GPTMini.load(str(weights))
     if model.vocab_size != tokenizer.vocab_size:
         print(f"⚠️  vocab mismatch: model has {model.vocab_size} but "
