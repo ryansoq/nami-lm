@@ -45,6 +45,9 @@ DIALOGUE_WEIGHT = float(os.environ.get("NAMI_DIALOGUE_WEIGHT", "3.0"))
 # Plain everyday sentences (<clawd>/memory/nami-lm-corpus/*.txt) teach word
 # order and grammar; weighted below the curated Q&A rows.
 TEXT_WEIGHT = float(os.environ.get("NAMI_TEXT_WEIGHT", "1.0"))
+# NAMI_DAILY=1 turns the *.txt sentences on; off by default (2026-12-15: exp7
+# and exp8 with them scored lower on held-out than exp4 without).
+DAILY = os.environ.get("NAMI_DAILY", "0") == "1"
 OUT = Path(__file__).parent / "data" / "phase0_qa.jsonl"
 # "Who are you" asked of the model itself (the whole first question).
 _IDENTITY_Q = re.compile(r"(請問)?(妳|你)(是誰|是哪位|是什麼|叫什麼(名字)?|的名字(是|叫什麼)?)"
@@ -471,7 +474,7 @@ def main():
     # is never trained as a complete text on its own. Lines starting with a
     # held-out exam question are skipped.
     texts = []
-    for path in sorted((CLAWD / "memory" / "nami-lm-corpus").glob("*.txt")):
+    for path in sorted((CLAWD / "memory" / "nami-lm-corpus").glob("*.txt")) if DAILY else []:
         lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines()
                  if ln.strip()]
         k = 0
@@ -484,7 +487,8 @@ def main():
             if any(t.startswith(h) for h in held):
                 continue
             texts.append(t)
-    print(f"  plain text → {len(texts)} rows (weight={TEXT_WEIGHT})")
+    print(f"  plain text → {len(texts)} rows (weight={TEXT_WEIGHT}, "
+          f"NAMI_DAILY={'1' if DAILY else '0'})")
 
     with open(OUT, "w", encoding="utf-8") as f:
         for t in texts:

@@ -22,7 +22,9 @@ checkpoint's, with stable and strict each at most 1 below the FLOOR: the
 highest stable / strict of any kept checkpoint since the 2026-12-15 probe fix
 (runs/floor.json). Measuring against the floor rather than the current best
 stops successive exam KEEPs from ratcheting them down (46, 45, 44, ...). Both
-checkpoints are examined in the same run, so the exam set always matches. The repo-root model_weights.json is always left holding runs/best/ so
+checkpoints are examined in the same run, so the exam set always matches.
+Veto: no rule may KEEP a run whose exam total or held-out score is below
+the current best's. The repo-root model_weights.json is always left holding runs/best/ so
 web_chat / chat.py / eval.py keep serving the best model.
 
 Honors the STOP file (program.md §5.4): exits 0 with "PAUSED" while it exists,
@@ -118,6 +120,8 @@ def main() -> int:
     ap.add_argument("--no-synth", action="store_true",
                     help="train on the existing data/phase0_qa.jsonl")
     ap.add_argument("--ignore-stop", action="store_true")
+    ap.add_argument("--save-run", default=None,
+                    help="also copy this run's checkpoint to runs/<name>/, KEEP or not")
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
 
@@ -230,6 +234,13 @@ def run(a, result, env, log_path, t0) -> int:
             and result["strict_total"] >= f_strict - 1):
         keep = True
         result["keep_rule"] = "exam"
+    # Exam veto (2026-12-15): never KEEP a run whose exam total or held-out
+    # score is below the current best's, whatever stable/strict say (exp8
+    # was kept on strict +1 while held-out fell 10 -> 7 of 13).
+    hn, hb = result.get("exam_new_holdout"), result.get("exam_best_holdout")
+    if keep and prev and en and eb and (en[0] < eb[0] or (hn and hb and hn[0] < hb[0])):
+        keep = False
+        result["keep_rule"] = "vetoed: exam or held-out below best"
     if keep:  # the floor only ever rises
         FLOOR.write_text(json.dumps({
             "stable_total": max(f_stable, result["stable_total"]),
@@ -237,6 +248,14 @@ def run(a, result, env, log_path, t0) -> int:
             "updated": result["ts"], "from": result["label"]},
             ensure_ascii=False, indent=1), encoding="utf-8")
     result["verdict"] = "KEEP" if keep else "REVERT"
+    if a.save_run:  # keep this run's checkpoint whatever the verdict
+        d = RUNS / a.save_run
+        d.mkdir(parents=True, exist_ok=True)
+        for f in ARTIFACTS:
+            shutil.copy2(HERE / f, d / f)
+        shutil.copy2(CORPUS, d / "phase0_qa.jsonl")
+        (d / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1),
+                                       encoding="utf-8")
     if prev and prev.get("corpus_md5") != result["corpus_md5"]:
         result["note"] = "corpus changed since best"
 
