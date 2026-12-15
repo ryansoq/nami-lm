@@ -102,3 +102,18 @@ grow the char-level vocab a lot).
 - Held-out ≥ 9/13 and exam ≥ 103/122, with stable/strict no more than 1 below the floor.
 - Second halves of answers visibly more grammatical on the 10 fixed prompts. Spot-check by eye:
   the keyword exam can't see this.
+
+## Result, 2026-12-15 (generated sentences only, no Tatoeba/Wikipedia)
+
+- Stage 1: d128/8 heads/ctx 64, 36 min on data/stage1.jsonl (gen_sentences + daily/ocean, 50,279 rows).
+  - Shared vocab: 4354 tokens.
+  - 11 epochs, final loss 0.838, bpb 0.403. Saved to runs/twostage/stage1/.
+- Stage 2, run 1 (`--cosine-epochs 0`): train.py's budget formula picked 20 epochs, so lr was 0 for the last 2/3 of the run.
+  - Stable 25/47, strict 26/51, exam 78/122, held-out 4/13. REVERT. Saved in runs/twostage-run1-cos20/.
+- Stage 2, run 2 (`--cosine-epochs 60`, lr 0.0005, ~10% replay, 15 min): stable 43/47, strict 44/51, exam 91/122, fixed 8/10, held-out 5/13.
+  - REVERT. Exp8 (103/122, 7/13) stays runs/best. Saved in runs/twostage-final/.
+- Free-form text:
+  - Stage 1 writes clean first clauses: 因為下雨 → 了，所以小玲改天再去公園。
+  - After the fine-tune, answer tails were no more grammatical than Exp8's.
+  - Exp8 already gives the same first clause on these prompts.
+- Pitfall: with NAMI_INIT, pass `--cosine-epochs 60`. Never use 0.
