@@ -132,6 +132,10 @@ def load_corpus() -> tuple[list[str], list[float]]:
             if not line:
                 continue
             d = json.loads(line)
+            if "text" in d:  # plain sentence (daily-*.txt): no question
+                out.append(f"{d['text'].strip()}{EOS}")
+                weights.append(float(d.get("w", 1.0)))
+                continue
             q, a = d["q"].strip(), d["a"].strip()
             q = q.rstrip("?？")
             # HYP84: append EOS marker so the model learns where an answer

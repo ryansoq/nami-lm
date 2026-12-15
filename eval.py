@@ -271,7 +271,7 @@ def main():
     # decision metric leaves them out.
     try:
         with open(HERE / "data" / "phase0_qa.jsonl", encoding="utf-8") as f:
-            corpus_q = {json.loads(line)["q"] for line in f}
+            corpus_q = {json.loads(line).get("q") for line in f} - {None}
     except OSError:
         corpus_q = set()
     soul_in = [(q, a) for q, a in SOUL_PROBES if q in corpus_q]

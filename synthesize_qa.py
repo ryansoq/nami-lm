@@ -42,6 +42,9 @@ CLAWD = Path(os.environ.get("NAMI_CLAWD", str(Path.home() / "clawd")))  # Nami m
 # recovering strict cleanliness.
 import os
 DIALOGUE_WEIGHT = float(os.environ.get("NAMI_DIALOGUE_WEIGHT", "3.0"))
+# Plain everyday sentences (<clawd>/memory/nami-lm-corpus/*.txt) teach word
+# order and grammar; weighted below the curated Q&A rows.
+TEXT_WEIGHT = float(os.environ.get("NAMI_TEXT_WEIGHT", "1.0"))
 OUT = Path(__file__).parent / "data" / "phase0_qa.jsonl"
 # "Who are you" asked of the model itself (the whole first question).
 _IDENTITY_Q = re.compile(r"(請問)?(妳|你)(是誰|是哪位|是什麼|叫什麼(名字)?|的名字(是|叫什麼)?)"
@@ -463,7 +466,29 @@ def main():
     print(f"\nTotal: {len(pairs)} Q&A pairs, "
           f"{total_bytes:,} bytes ({total_bytes / 1024:.1f} KB)")
 
+    # Plain-text sentences: one row {"text", "w"} per line. A line ending in a
+    # question mark is joined with the next line (its answer), so a question
+    # is never trained as a complete text on its own. Lines starting with a
+    # held-out exam question are skipped.
+    texts = []
+    for path in sorted((CLAWD / "memory" / "nami-lm-corpus").glob("*.txt")):
+        lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines()
+                 if ln.strip()]
+        k = 0
+        while k < len(lines):
+            t = lines[k]
+            if t.endswith(("？", "?")) and k + 1 < len(lines):
+                t += lines[k + 1]
+                k += 1
+            k += 1
+            if any(t.startswith(h) for h in held):
+                continue
+            texts.append(t)
+    print(f"  plain text → {len(texts)} rows (weight={TEXT_WEIGHT})")
+
     with open(OUT, "w", encoding="utf-8") as f:
+        for t in texts:
+            f.write(json.dumps({"text": t, "w": TEXT_WEIGHT}, ensure_ascii=False) + "\n")
         for (q, a), w in zip(pairs, weighted):
             row = {"q": q, "a": a}
             if w != 1.0:

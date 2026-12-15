@@ -31,6 +31,9 @@ def load_corpus_lines() -> list[str]:
             if not line:
                 continue
             d = json.loads(line)
+            if "text" in d:
+                lines.append(d["text"].strip())
+                continue
             q, a = d["q"].strip().rstrip("?？"), d["a"].strip()
             lines.append(f"{q}？{a}")
     return lines

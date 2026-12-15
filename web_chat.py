@@ -145,7 +145,9 @@ def _known_questions() -> set:
                 qa = NAMI_LM / "data" / "phase0_qa.jsonl"
             with open(qa, encoding="utf-8") as f:
                 for line in f:
-                    _CORPUS_Q.add(json.loads(line)["q"])
+                    q = json.loads(line).get("q")
+                    if q:  # plain-text rows have no question
+                        _CORPUS_Q.add(q)
         except Exception as e:                                  # noqa: BLE001
             print(f"⚠️  could not read corpus questions ({e}); "
                   f"falling back to unconditional de-spacing", flush=True)
