@@ -613,6 +613,13 @@ def train(epochs: int = 200, lr: float = 0.002,
                 n_seqs += len(batch)
 
         avg_loss = total_loss / max(n_seqs, 1)
+        if device == "cl":
+            # The pyopencl memory pool keeps every freed buffer for reuse, and
+            # with 59 sequence lengths it piles up tens of thousands of cl_mem
+            # blocks; each step then gets slower (16 -> 55 ms/step within 20
+            # epochs on the gfx1032). Handing the held blocks back once per
+            # epoch keeps it flat at ~16 ms/step (4-min A/B: 57 vs 22 epochs).
+            numpy_grad.cl.get_device().pool.free_held()
 
         # HYP73 adaptive cosine (DISABLED after HYP74). The idea: measure
         # sec/epoch, set cosine to span COSINE_BUDGET_FRAC of the budget.
