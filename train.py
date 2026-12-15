@@ -501,6 +501,7 @@ def train(epochs: int = 200, lr: float = 0.002,
 
     print("=" * 60)
     print("🌊 nami-lm phase 0 trainer (numpy-grad backend)")
+    print(f"🔧 numpy_grad: {Path(numpy_grad.__file__).parent.parent}")
     print("=" * 60)
 
     corpus, corpus_weights = load_corpus()
