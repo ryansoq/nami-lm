@@ -13,7 +13,7 @@ Writes (all gitignored):
     runs/best/                 best checkpoint: model_weights.json,
                                tokenizer_vocab.json, phase0_qa.jsonl, result.json
 Prints one summary line at the end, e.g.
-    NIGHTLY 2026-12-14 02:00 KEEP stable 47/47 (best 46/47) strict 49/51 bpb 0.0412 ep 154 92m [nightly]
+    NIGHTLY 2026-12-14 02:00 KEEP stable 47/47 (best 46/47) strict 49/51 exam 103/122 (best 103/122) fluency 61.2 (best 60.4) bpb 0.0412 ep 154 92m [nightly]
 
 Decision rule (journal 2026-08-07): stable axis first, then strict, then lower
 bpb. Exam rule (2026-12-15): also KEEP when the exam score (exam.py: keyword
@@ -24,7 +24,8 @@ highest stable / strict of any kept checkpoint since the 2026-12-15 probe fix
 stops successive exam KEEPs from ratcheting them down (46, 45, 44, ...). Both
 checkpoints are examined in the same run, so the exam set always matches.
 Veto: no rule may KEEP a run whose exam total or held-out score is below
-the current best's. The repo-root model_weights.json is always left holding runs/best/ so
+the current best's. Fluency (fluency.py: free writing, 0-100) is measured
+for both checkpoints and reported, but no rule uses it yet. The repo-root model_weights.json is always left holding runs/best/ so
 web_chat / chat.py / eval.py keep serving the best model.
 
 Honors the STOP file (program.md §5.4): exits 0 with "PAUSED" while it exists,
@@ -200,6 +201,24 @@ def run(a, result, env, log_path, t0) -> int:
                 result[f"exam_{tag}"] = [e["exam_total"], e["exam_all"]]
                 result[f"exam_{tag}_holdout"] = [e["exam_holdout"], e["exam_holdout_all"]]
 
+        # Fluency (fluency.py, 2026-12-16): free-writing score 0-100 on CPU.
+        # Reported only; it is not part of the keep rule.
+        for tag, d in (("new", HERE), ("best", BEST)):
+            if not (d / "model_weights.json").exists():
+                continue
+            try:
+                fl = subprocess.run([py, "-u", "fluency.py", "--quiet", str(d)],
+                                    cwd=HERE, env=dict(env, NAMI_DEVICE="cpu"),
+                                    capture_output=True, text=True,
+                                    encoding="utf-8", timeout=1800)
+            except subprocess.TimeoutExpired:
+                log.write(f"\n$ fluency.py {d}  [{tag}]  timed out\n")
+                continue
+            log.write(f"\n$ fluency.py {d}  [{tag}]\n" + fl.stdout + fl.stderr)
+            m = re.search(r"^fluency_summary=(\{.*\})$", fl.stdout, re.M)
+            if m:
+                result[f"fluency_{tag}"] = json.loads(m.group(1))["fluency"]
+
     text = log_path.read_text(encoding="utf-8")
     m = re.search(r"^eval_summary=(\{.*\})$", text, re.M)
     if not m:
@@ -283,7 +302,9 @@ def run(a, result, env, log_path, t0) -> int:
           f"strict {result['strict_total']}/{result['all_total']} "
           f"exam {'/'.join(map(str, result.get('exam_new') or ['?']))} "
           f"(best {'/'.join(map(str, result.get('exam_best') or ['?']))}"
-          f"{', exam rule' if result.get('keep_rule') == 'exam' else ''}) bpb {bpb_s} "
+          f"{', exam rule' if result.get('keep_rule') == 'exam' else ''}) "
+          f"fluency {result.get('fluency_new', '?')} (best {result.get('fluency_best', '?')}) "
+          f"bpb {bpb_s} "
           f"ep {result['epochs']} {result['minutes']:.0f}m "
           f"[{a.label}] {result.get('note', '')}".rstrip())
     return 0

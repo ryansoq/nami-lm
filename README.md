@@ -173,6 +173,9 @@ $env:NAMI_CLAWD = "D:/Nami"        # Nami's memory root (was ~/clawd); read-only
 | OpenAI-compatible API | `.venv\Scripts\python openai_server.py`, base URL `http://127.0.0.1:18808/v1`, model `nami-lm` |
 | Orca mail-reply scaffold | on in `openai_server.py` when the client offers a shell tool (`NAMI_MAIL_REPLY=0` disables); test: `.venv\Scripts\python tests\test_mail_reply.py` |
 | eval the root checkpoint | `.venv\Scripts\python eval.py` |
+| free-writing fluency (0-100, CPU) | `.venv\Scripts\python fluency.py runs\best` (`--sanity`: real vs shuffled stories; `--record`: add to the dashboard) |
+| training dashboard | `.venv\Scripts\python dashboard.py` -> `D:\Nami\pages\nami-lm-dashboard.html` (also the last step of `nightly.cmd`) |
+| tests | `.venv\Scripts\python -m unittest tests.test_fluency tests.test_dashboard` |
 
 `nightly.py` rebuilds the corpus, trains for `--budget-min` minutes, runs
 `eval.py`, and keeps the checkpoint in `runs/best/` only if it beats the best
@@ -181,8 +184,14 @@ checkpoint to the repo root. It logs to `logs/nightly-*.log`, appends to
 `runs/history.jsonl` and prints a single line:
 
 ```
-NIGHTLY 2026-12-14 02:00 KEEP stable 47/47 (best 46/47) strict 49/51 bpb 0.0412 ep 120 95m [nightly]
+NIGHTLY 2026-12-14 02:00 KEEP stable 47/47 (best 46/47) strict 49/51 exam 103/122 (best 103/122) fluency 61.2 (best 60.4) bpb 0.0412 ep 120 95m [nightly]
 ```
+
+`fluency` is the free-writing score from `fluency.py` (30 fixed prompts,
+seeded sampling on CPU, scored by a character 4-gram Kneser-Ney LM trained
+on the TinyStories-zh slice and the everyday sentences; formula in the
+`fluency.py` docstring). It is reported for both checkpoints and stored as
+`fluency_new` / `fluency_best` in `runs/history.jsonl`; no keep rule uses it yet.
 
 It does nothing while the `STOP` file exists (pass `--ignore-stop` to override).
 To schedule it nightly at 02:00:

@@ -11,4 +11,6 @@ if not exist logs mkdir logs
 "%~dp0.venv\Scripts\python.exe" -u nightly.py %* >> logs\nightly-summary.txt 2>&1
 set RC=%ERRORLEVEL%
 powershell -NoProfile -Command "Get-Content -Tail 1 -Encoding utf8 logs\nightly-summary.txt"
+rem Final step: regenerate the training dashboard (dashboard.py); never changes RC
+"%~dp0.venv\Scripts\python.exe" dashboard.py > logs\dashboard.log 2>&1
 exit /b %RC%
