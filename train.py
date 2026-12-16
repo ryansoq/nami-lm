@@ -598,6 +598,27 @@ def train(epochs: int = 200, lr: float = 0.002,
     print(f"📦 batched: {len(bucket_keys)} length buckets, "
           f"~{n_batches_per_epoch} batches/epoch (size {BATCH_SIZE})")
 
+    # E7d curriculum (2026-12-17, ideas.md 2026-12-16): with NAMI_CURRICULUM=1
+    # the first third of the cosine epochs only sees the sequences whose answer
+    # (tokens after the first ？; the whole text for plain sentences) is at most
+    # the median answer length; after that every epoch uses everything, shuffled
+    # as before. Off by default: the nightly is unchanged.
+    curriculum_epochs, easy_buckets = 0, None
+    if os.environ.get("NAMI_CURRICULUM") == "1":
+        qmark = getattr(tokenizer, "token2id", {}).get("？")
+        def _ans_len(ids):
+            return len(ids) - ids.index(qmark) - 1 if qmark in ids else len(ids)
+        lens = sorted(_ans_len(ids) for L in bucket_keys for ids, _ in length_buckets[L])
+        median = lens[len(lens) // 2]
+        easy_buckets = {}
+        for L in bucket_keys:
+            easy = [s for s in length_buckets[L] if _ans_len(s[0]) <= median]
+            if easy:
+                easy_buckets[L] = easy
+        n_easy = sum(len(v) for v in easy_buckets.values())
+        curriculum_epochs = -1  # set from expected_epochs below
+        print(f"📚 curriculum: answers <= {median} tokens, {n_easy}/{len(lens)} sequences first")
+
     print("🏋️  Training...")
     start = time.time()
     warmup_epochs = 2
@@ -616,6 +637,9 @@ def train(epochs: int = 200, lr: float = 0.002,
     if os.environ.get("NAMI_COSINE_EPOCHS"):
         expected_epochs = min(epochs, int(os.environ["NAMI_COSINE_EPOCHS"]))
     print(f"📐 cosine target: {expected_epochs} epochs")
+    if curriculum_epochs == -1:
+        curriculum_epochs = max(1, expected_epochs // 3)
+        print(f"📚 curriculum: easy half for epochs 0..{curriculum_epochs - 1}")
     _cosine_recomputed = False  # HYP73: recompute expected_epochs once after warmup
 
     avg_loss = float("inf")
@@ -634,10 +658,12 @@ def train(epochs: int = 200, lr: float = 0.002,
         total_loss = 0.0
         n_seqs = 0
 
-        epoch_buckets = bucket_keys[:]
+        buckets_now = (easy_buckets if easy_buckets is not None
+                       and epoch < curriculum_epochs else length_buckets)
+        epoch_buckets = sorted(buckets_now.keys())
         np.random.shuffle(epoch_buckets)
         for L in epoch_buckets:
-            seqs = length_buckets[L][:]  # list of (ids, w)
+            seqs = buckets_now[L][:]  # list of (ids, w)
             np.random.shuffle(seqs)
             for i in range(0, len(seqs), BATCH_SIZE):
                 batch = seqs[i:i + BATCH_SIZE]
