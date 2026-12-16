@@ -77,7 +77,11 @@ def teacher_rows(root: Path | None = None) -> list[tuple[str, str]]:
     rows = []
     if root is None:
         return rows
-    for path in sorted((root / "memory" / "nami-lm-corpus").glob("teacher-qa-*.jsonl")):
+    # Opt-in teacher files (corpus_files.OPT_IN) are never exam items, even
+    # when switched on for training: the v1 item set stays pinned.
+    from corpus_files import curated_files
+    for path in curated_files(root / "memory" / "nami-lm-corpus", "teacher-qa-*.jsonl",
+                              opt_in=False):
         for line in path.read_text(encoding="utf-8").splitlines():
             try:
                 d = json.loads(line)

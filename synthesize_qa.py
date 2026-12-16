@@ -402,20 +402,18 @@ def main():
     # Extra fields (why, src) are dropped: the corpus is question -> answer
     # only. A curated question that already exists replaces the old answer
     # instead of adding a second, conflicting target (see HYP91 above).
+    # Opt-in files (corpus_files.OPT_IN, e.g. NAMI_TEACHER=1) are skipped
+    # unless their env switch is on.
+    from corpus_files import OPT_IN, curated_files, read_qa
     n_cur = n_bad = n_replaced = 0
-    for path in sorted((CLAWD / "memory" / "nami-lm-corpus").glob("*.jsonl")):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            try:
-                row = json.loads(line)
-                q, a = row["q"].strip(), row["a"].strip()
-            except (ValueError, KeyError, TypeError, AttributeError):
-                n_bad += 1
-                continue
-            if not q or not a:
-                n_bad += 1
-                continue
+    corpus_dir = CLAWD / "memory" / "nami-lm-corpus"
+    for name, var in OPT_IN.items():
+        on = any(p.name == name for p in curated_files(corpus_dir))
+        print(f"  {var}={'1' if on else '0'} → {name} {'included' if on else 'skipped'}")
+    for path in curated_files(corpus_dir):
+        rows, bad = read_qa(path)
+        n_bad += bad
+        for q, a in rows:
             if q in seen_q:
                 keep = [k for k, (pq, _) in enumerate(pairs) if pq != q]
                 n_replaced += len(pairs) - len(keep)
@@ -474,7 +472,7 @@ def main():
     # is never trained as a complete text on its own. Lines starting with a
     # held-out exam question are skipped.
     texts = []
-    for path in sorted((CLAWD / "memory" / "nami-lm-corpus").glob("*.txt")) if DAILY else []:
+    for path in curated_files(corpus_dir, "*.txt") if DAILY else []:
         lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines()
                  if ln.strip()]
         k = 0
