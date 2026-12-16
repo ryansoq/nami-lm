@@ -112,6 +112,12 @@ def holdout(rows=None) -> set[str]:
     return {_norm(q) for q in HOLDOUT}
 
 
+def holdout_collides(q: str) -> bool:
+    """True if a training question is a held-out exam v1 question: same _norm key,
+    or the same text after _plain (lowercase, 妳→你, no punctuation/spaces)."""
+    return _norm(q) in holdout() or _plain(q) in {_plain(h) for h in HOLDOUT}
+
+
 def _keywords(answer: str) -> list[str]:
     if answer in ANSWER_KEYWORDS:
         return ANSWER_KEYWORDS[answer]

@@ -30,6 +30,16 @@ class ExamV2HeldOut(unittest.TestCase):
         self.assertFalse(exam.v2_collides("早上起床先喝一杯溫水。"))
 
 
+class ExamV1HeldOut(unittest.TestCase):
+    def test_holdout_collides_normalises(self):
+        # both slipped into every corpus before 2026-12-16 (exact-key match only)
+        self.assertTrue(exam.holdout_collides("謝謝你"))
+        self.assertTrue(exam.holdout_collides("Ryan是做什麼的？？"))
+        for h in exam.HOLDOUT:
+            self.assertTrue(exam.holdout_collides(h), h)
+        self.assertFalse(exam.holdout_collides("早上起床先喝一杯溫水。"))
+
+
 class Privacy(unittest.TestCase):
     def test_patterns(self):
         for t in ("Ryan 的生日？ → 答案在 .secrets/ryan-auth.json",

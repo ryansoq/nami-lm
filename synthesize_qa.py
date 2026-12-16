@@ -456,7 +456,10 @@ def main():
     # so exam.py measures generalisation (see exam.holdout()).
     import exam
     held = exam.holdout(exam.teacher_rows(CLAWD))
-    keep = [k for k, (q, _) in enumerate(pairs) if q.strip().rstrip("?？") not in held]
+    # exam.holdout_collides also matches after exam._plain (妳→你, no punctuation
+    # or spaces): the old exact key let 謝謝你 (held-out 謝謝妳) and Ryan是做什麼的？？ (held-out
+    # Ryan 是做什麼的) through into every corpus up to 2026-12-16.
+    keep = [k for k, (q, _) in enumerate(pairs) if not exam.holdout_collides(q)]
     print(f"  exam hold-out → {len(pairs) - len(keep)} rows removed "
           f"({len(held)} held-out questions)")
     pairs = [pairs[k] for k in keep]
