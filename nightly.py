@@ -13,19 +13,15 @@ Writes (all gitignored):
     runs/best/                 best checkpoint: model_weights.json,
                                tokenizer_vocab.json, phase0_qa.jsonl, result.json
 Prints one summary line at the end, e.g.
-    NIGHTLY 2026-12-14 02:00 KEEP stable 47/47 (best 46/47) strict 49/51 exam 103/122 (best 103/122) fluency 61.2 (best 60.4) bpb 0.0412 ep 154 92m [nightly]
+    NIGHTLY 2026-12-17 03:00 KEEP stable 45/47 (best 45/47) strict 48/51 exam 104/122 (best 108/122) v2 101/420 (best 84/420) [v2] fluency 57.1 (best 48.2) bpb 0.0480 ep 290 92m [nightly]
 
-Decision rule (journal 2026-08-07): stable axis first, then strict, then lower
-bpb. Exam rule (2026-12-15): also KEEP when the exam score (exam.py: keyword
-hits on everyday prompts, teacher Q&A and held-out paraphrases) beats the best
-checkpoint's, with stable and strict each at most 1 below the FLOOR: the
-highest stable / strict of any kept checkpoint since the 2026-12-15 probe fix
-(runs/floor.json). Measuring against the floor rather than the current best
-stops successive exam KEEPs from ratcheting them down (46, 45, 44, ...). Both
-checkpoints are examined in the same run, so the exam set always matches.
-Veto: no rule may KEEP a run whose exam total or held-out score is below
-the current best's. Fluency (fluency.py: free writing, 0-100) is measured
-for both checkpoints and reported, but no rule uses it yet. The repo-root model_weights.json is always left holding runs/best/ so
+Decision rule (2026-12-16, replaces the stable-first / exam-v1 rules): see
+decide(). Both checkpoints (new and runs/best) take exam v1 (exam.py) and exam
+v2 (exam.py --v2) in the same run. KEEP needs no veto (v1 within 11 of the best
+and of the highest v1 ever kept, held-out within 2, v2 within 15, stable /
+strict at most 1 below runs/floor.json) and a win: v1 above the best, or v2 at
+least 15 above it. Fluency (fluency.py: free writing, 0-100) is measured for
+both checkpoints and reported, but no rule uses it yet. The repo-root model_weights.json is always left holding runs/best/ so
 web_chat / chat.py / eval.py keep serving the best model.
 
 Honors the STOP file (program.md §5.4): exits 0 with "PAUSED" while it exists,
@@ -94,9 +90,59 @@ def sh(cmd, log, env, timeout=None) -> int:
                           stderr=subprocess.STDOUT, timeout=timeout).returncode
 
 
-def key(r: dict) -> tuple:
-    return (r.get("stable_total", -1), r.get("strict_total", -1),
-            -(r.get("bpb") if r.get("bpb") is not None else 1e9))
+# Keep rule (2026-12-16). Exam v1 alone promoted lucky seeds: its seed sd is
+# ~5.6 items, and three runs in a row were kept on +1..+4. A run is KEEP only if
+#   no veto:  v1   >= max(best v1, kept-v1 floor) - V1_SLACK
+#             held-out >= best held-out - HOLDOUT_SLACK
+#             v2   >= best v2 - V2_SLACK                (when both have v2)
+#             stable / strict >= floor - 1             (runs/floor.json, as before)
+#   and a win: v1 > best v1, or v2 >= best v2 + V2_GAIN.
+# The slacks are ~2 seed sd (E1: v1 sd 5.6, held-out sd 0.6-2, v2 sd 7.5), so
+# a seed's noise neither vetoes nor wins on its own; a v2 win must be 2 sd.
+# The v1 veto is measured from the highest v1 ever kept (floor.json "exam_v1"),
+# not only the current best, so successive v2 KEEPs cannot walk v1 down 11 at a
+# time. Without v1 scores for both checkpoints nothing is kept (except the very
+# first run). stable/strict/bpb (key()) are no longer a way to win.
+V1_SLACK, HOLDOUT_SLACK, V2_SLACK, V2_GAIN = 11, 2, 15, 15
+
+
+def decide(result: dict, prev: dict | None, floor: dict) -> bool:
+    """KEEP or not; sets result["floor"] and result["keep_rule"]."""
+    f_stable = max(floor.get("stable_total", -1), (prev or {}).get("stable_total", -1))
+    f_strict = max(floor.get("strict_total", -1), (prev or {}).get("strict_total", -1))
+    result["floor"] = [f_stable, f_strict]
+    if prev is None:
+        result["keep_rule"] = "first run"
+        return True
+    en, eb = result.get("exam_new"), result.get("exam_best")
+    hn, hb = result.get("exam_new_holdout"), result.get("exam_best_holdout")
+    v2n, v2b = result.get("exam2_new"), result.get("exam2_best")
+    if not (en and eb):
+        result["keep_rule"] = "no exam v1 score"
+        return False
+    v1_ref = max(eb[0], floor.get("exam_v1", -1))
+    vetoes = []
+    if en[0] < v1_ref - V1_SLACK:
+        vetoes.append(f"v1 {en[0]} < {v1_ref}-{V1_SLACK}")
+    if hn and hb and hn[0] < hb[0] - HOLDOUT_SLACK:
+        vetoes.append(f"held-out {hn[0]} < {hb[0]}-{HOLDOUT_SLACK}")
+    if v2n and v2b and v2n[0] < v2b[0] - V2_SLACK:
+        vetoes.append(f"v2 {v2n[0]} < {v2b[0]}-{V2_SLACK}")
+    if result.get("stable_total", -1) < f_stable - 1:
+        vetoes.append(f"stable {result.get('stable_total')} < {f_stable}-1")
+    if result.get("strict_total", -1) < f_strict - 1:
+        vetoes.append(f"strict {result.get('strict_total')} < {f_strict}-1")
+    if vetoes:
+        result["keep_rule"] = "vetoed: " + ", ".join(vetoes)
+        return False
+    if en[0] > eb[0]:
+        result["keep_rule"] = "v1"
+        return True
+    if v2n and v2b and v2n[0] >= v2b[0] + V2_GAIN:
+        result["keep_rule"] = "v2"
+        return True
+    result["keep_rule"] = "no win: v1 not above best, v2 not +%d" % V2_GAIN
+    return False
 
 
 def main() -> int:
@@ -200,6 +246,15 @@ def run(a, result, env, log_path, t0) -> int:
                 e = json.loads(m.group(1))
                 result[f"exam_{tag}"] = [e["exam_total"], e["exam_all"]]
                 result[f"exam_{tag}_holdout"] = [e["exam_holdout"], e["exam_holdout_all"]]
+            # Exam v2 (420 items, 2026-12-16): part of the keep rule, see decide().
+            ex2 = subprocess.run([py, "-u", "exam.py", "--v2", "--quiet", str(d)], cwd=HERE,
+                                 env=env, capture_output=True, text=True, encoding="utf-8")
+            log.write(f"\n$ exam.py --v2 {d}  [{tag}]\n" + ex2.stdout + ex2.stderr)
+            m = re.search(r"^exam2_summary=(\{.*\})$", ex2.stdout, re.M)
+            if m:
+                e2 = json.loads(m.group(1))
+                result[f"exam2_{tag}"] = [e2["exam2_total"], e2["exam2_all"]]
+                result[f"exam2_{tag}_kind"] = e2["by_kind"]
 
         # Fluency (fluency.py, 2026-12-16): free-writing score 0-100 on CPU.
         # Reported only; it is not part of the keep rule.
@@ -242,28 +297,14 @@ def run(a, result, env, log_path, t0) -> int:
     prev = None
     if (BEST / "result.json").exists():
         prev = json.loads((BEST / "result.json").read_text(encoding="utf-8"))
-    keep = prev is None or key(result) > key(prev)
     floor = json.loads(FLOOR.read_text(encoding="utf-8")) if FLOOR.exists() else {}
-    f_stable = max(floor.get("stable_total", -1), (prev or {}).get("stable_total", -1))
-    f_strict = max(floor.get("strict_total", -1), (prev or {}).get("strict_total", -1))
-    result["floor"] = [f_stable, f_strict]
-    en, eb = result.get("exam_new"), result.get("exam_best")
-    if (not keep and prev and en and eb and en[0] > eb[0]
-            and result["stable_total"] >= f_stable - 1
-            and result["strict_total"] >= f_strict - 1):
-        keep = True
-        result["keep_rule"] = "exam"
-    # Exam veto (2026-12-15): never KEEP a run whose exam total or held-out
-    # score is below the current best's, whatever stable/strict say (exp8
-    # was kept on strict +1 while held-out fell 10 -> 7 of 13).
-    hn, hb = result.get("exam_new_holdout"), result.get("exam_best_holdout")
-    if keep and prev and en and eb and (en[0] < eb[0] or (hn and hb and hn[0] < hb[0])):
-        keep = False
-        result["keep_rule"] = "vetoed: exam or held-out below best"
+    keep = decide(result, prev, floor)
+    f_stable, f_strict = result["floor"][:2]
     if keep:  # the floor only ever rises
         FLOOR.write_text(json.dumps({
             "stable_total": max(f_stable, result["stable_total"]),
             "strict_total": max(f_strict, result["strict_total"]),
+            "exam_v1": max(floor.get("exam_v1", -1), (result.get("exam_new") or [-1])[0]),
             "updated": result["ts"], "from": result["label"]},
             ensure_ascii=False, indent=1), encoding="utf-8")
     result["verdict"] = "KEEP" if keep else "REVERT"
@@ -302,7 +343,9 @@ def run(a, result, env, log_path, t0) -> int:
           f"strict {result['strict_total']}/{result['all_total']} "
           f"exam {'/'.join(map(str, result.get('exam_new') or ['?']))} "
           f"(best {'/'.join(map(str, result.get('exam_best') or ['?']))}"
-          f"{', exam rule' if result.get('keep_rule') == 'exam' else ''}) "
+          f") v2 {'/'.join(map(str, result.get('exam2_new') or ['?']))} "
+          f"(best {'/'.join(map(str, result.get('exam2_best') or ['?']))}) "
+          f"[{result.get('keep_rule', '')}] "
           f"fluency {result.get('fluency_new', '?')} (best {result.get('fluency_best', '?')}) "
           f"bpb {bpb_s} "
           f"ep {result['epochs']} {result['minutes']:.0f}m "
