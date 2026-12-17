@@ -15,6 +15,10 @@ Writes (all gitignored):
 Prints one summary line at the end, e.g.
     NIGHTLY 2026-12-17 03:00 KEEP stable 45/47 (best 45/47) strict 48/51 exam 104/122 (best 108/122) v2 101/420 (best 84/420) [v2] fluency 57.1 (best 48.2) bpb 0.0480 ep 290 92m [nightly]
 
+Two-stage (2026-12-17): with $NAMI_STAGE1 (nightly.cmd sets runs\\stage1) or
+--stage1 DIR, training starts from that kids stage-1 checkpoint with its frozen
+vocab, lr 0.001 and a 30-epoch cosine; see stage1_env().
+
 Decision rule (2026-12-16, replaces the stable-first / exam-v1 rules): see
 decide(). Both checkpoints (new and runs/best) take exam v1 (exam.py) and exam
 v2 (exam.py --v2) in the same run. KEEP needs no veto (v1 within 11 of the best
@@ -90,6 +94,64 @@ def sh(cmd, log, env, timeout=None) -> int:
                           stderr=subprocess.STDOUT, timeout=timeout).returncode
 
 
+# Two-stage nightly (2026-12-17, E7). Every night starts from the same kids
+# stage-1 checkpoint (runs/stage1/: E7's e7a-stage1-s42, pretrained on the
+# fzmnm kid dialogues) and fine-tunes it on the freshly synthesised QA corpus.
+# E7: +20 exam v2 and +10 fluency over training from scratch, 3 seeds each.
+# The kids data itself is never in the QA corpus: the checkpoint carries it.
+# The vocab is frozen to the checkpoint's (= runs/best's), so corpus rows with
+# a token outside it are dropped (WordTokenizer.encode would silently skip the
+# token and train on a corrupted row). NAMI_STAGE1 (set by nightly.cmd) or
+# --stage1 turns it on; --stage1 none turns it off.
+STAGE1_LR = "0.001"    # E7 stage 2
+STAGE1_COSINE = 30     # E7 stage 2 (10 min = ~32 epochs); the rest at the lr floor
+
+
+def stage1_env(stage1: Path, env: dict) -> dict:
+    """env for fine-tuning from a stage-1 dir; raises if the checkpoint is missing."""
+    w, v = Path(stage1) / "model_weights.json", Path(stage1) / "tokenizer_vocab.json"
+    for f in (w, v):
+        if not f.exists():
+            raise FileNotFoundError(f"stage-1 checkpoint incomplete: {f} missing")
+    out = {k: val for k, val in env.items() if k != "NAMI_CORPUS"}
+    out["NAMI_INIT"], out["NAMI_VOCAB"] = str(w), str(v)
+    out.setdefault("NAMI_LR", STAGE1_LR)
+    return out
+
+
+def init_was_loaded(log_text: str, weights: Path) -> bool:
+    """train.py prints '🔁 init from <path>' only after loading NAMI_INIT."""
+    return f"🔁 init from {weights}" in log_text
+
+
+def cosine_for(requested, stage1: bool) -> int:
+    if requested is not None:
+        return requested
+    return STAGE1_COSINE if stage1 else 60
+
+
+def filter_to_vocab(corpus: Path, vocab: list) -> tuple[int, int, list]:
+    """Drop corpus rows with a token outside vocab, in place.
+    Returns (kept, dropped, up to 5 dropped row texts)."""
+    from train import EOS, WordTokenizer
+    tok, known = WordTokenizer(vocab=["x"]), set(vocab)
+    kept_lines, dropped, examples = [], 0, []
+    for line in Path(corpus).read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        d = json.loads(line)
+        text = (f"{d['text'].strip()}{EOS}" if "text" in d else
+                f"{d['q'].strip().rstrip('?？')}？{d['a'].strip()}{EOS}")
+        if all(t in known for t in tok._tokenize(text)):
+            kept_lines.append(line)
+        else:
+            dropped += 1
+            if len(examples) < 5:
+                examples.append(text)
+    Path(corpus).write_text("".join(l + "\n" for l in kept_lines), encoding="utf-8")
+    return len(kept_lines), dropped, examples
+
+
 # Keep rule (2026-12-16). Exam v1 alone promoted lucky seeds: its seed sd is
 # ~5.6 items, and three runs in a row were kept on +1..+4. A run is KEEP only if
 #   no veto:  v1   >= max(best v1, kept-v1 floor) - V1_SLACK
@@ -156,9 +218,12 @@ def main() -> int:
     # in well under 10 minutes and spends the rest at the lr floor, which
     # costs nothing but also gains little. The GPU's real win is that a
     # cosine sweep (60/120/240) now fits in one night: pass --cosine-epochs.
-    ap.add_argument("--cosine-epochs", type=int, default=60,
-                    help="LR cosine length in epochs (HYP71 sweet spot 60); "
-                         "0 = train.py's budget formula")
+    ap.add_argument("--cosine-epochs", type=int, default=None,
+                    help="LR cosine length in epochs (default 60, or 30 when "
+                         "fine-tuning from --stage1); 0 = train.py's budget formula")
+    ap.add_argument("--stage1", default=os.environ.get("NAMI_STAGE1") or None,
+                    help="fine-tune from this stage-1 dir (model_weights.json + "
+                         "tokenizer_vocab.json); default $NAMI_STAGE1; 'none' = from scratch")
     ap.add_argument("--label", default="nightly")
     ap.add_argument("--seed", type=int, default=None, help="NAMI_SEED override")
     ap.add_argument("--threads", default="3",
@@ -186,6 +251,17 @@ def main() -> int:
                NAMI_TIME_BUDGET_MIN=str(a.budget_min),
                OMP_NUM_THREADS=a.threads, OPENBLAS_NUM_THREADS=a.threads,
                MKL_NUM_THREADS=a.threads)
+    stage1 = None
+    if a.stage1 and a.stage1.lower() != "none":
+        stage1 = Path(a.stage1)
+        stage1 = stage1 if stage1.is_absolute() else HERE / stage1
+        try:
+            env = stage1_env(stage1, env)
+        except FileNotFoundError as e:
+            print(f"NIGHTLY FAIL {e}")
+            return 1
+    a.stage1_dir = stage1
+    a.cosine_epochs = cosine_for(a.cosine_epochs, stage1 is not None)
     if a.cosine_epochs:
         env["NAMI_COSINE_EPOCHS"] = str(a.cosine_epochs)
     if a.seed is not None:
@@ -196,6 +272,11 @@ def main() -> int:
               "seed": int(env.get("NAMI_SEED", "42")),
               "cosine_epochs": a.cosine_epochs,
               "dtype": env.get("NAMI_DTYPE", "float32")}
+    if stage1 is not None:
+        result["stage1"] = str(stage1.relative_to(HERE) if stage1.is_relative_to(HERE) else stage1)
+        result["stage1_md5"] = hashlib.md5(
+            (stage1 / "model_weights.json").read_bytes()).hexdigest()[:10]
+        result["lr"] = env["NAMI_LR"]
 
     print(f"NIGHTLY {result['ts']} START [{a.label}] pid {os.getpid()} "
           f"budget {a.budget_min:g}m threads {a.threads} log {result['log']}",
@@ -219,6 +300,15 @@ def run(a, result, env, log_path, t0) -> int:
             if sh([py, "-u", "synthesize_qa.py"], log, env, 600) != 0:
                 print(f"NIGHTLY FAIL synthesize_qa.py — see {log_path}")
                 return 1
+        if a.stage1_dir is not None:  # frozen vocab: drop rows it can't encode
+            vocab = json.loads((a.stage1_dir / "tokenizer_vocab.json").read_text(
+                encoding="utf-8"))["vocab"]
+            kept, dropped, ex = filter_to_vocab(CORPUS, vocab)
+            result["vocab_dropped_rows"] = dropped
+            log.write(f"\n$ stage-1 vocab filter: kept {kept}, dropped {dropped} "
+                      f"rows with tokens outside {a.stage1_dir / 'tokenizer_vocab.json'}\n"
+                      + "".join(f"  dropped: {t}\n" for t in ex))
+            log.flush()
         result["corpus_md5"] = hashlib.md5(CORPUS.read_bytes()).hexdigest()[:10]
 
         # Hard stop well past the budget in case training wedges.
@@ -226,6 +316,10 @@ def run(a, result, env, log_path, t0) -> int:
                 timeout=a.budget_min * 60 * 1.5 + 1800)
         if rc != 0:
             print(f"NIGHTLY FAIL train.py rc={rc} — see {log_path}")
+            return 1
+        if a.stage1_dir is not None and not init_was_loaded(
+                log_path.read_text(encoding="utf-8"), a.stage1_dir / "model_weights.json"):
+            print(f"NIGHTLY FAIL stage-1 weights not loaded (no '🔁 init from' line) — see {log_path}")
             return 1
 
         log.write("\n$ eval.py\n")
