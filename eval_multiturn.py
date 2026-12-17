@@ -122,9 +122,8 @@ def main():
     quiet = "--quiet" in sys.argv
 
     # Load
-    texts, _ = load_corpus()
-    tok = BPETokenizer() if USE_BPE else WordTokenizer(texts)
-    model = GPTMini.load(str(WEIGHTS))
+    from train import load_checkpoint
+    model, tok = load_checkpoint(WEIGHTS.parent)  # LM-02: never rebuild the vocab
 
     if not quiet:
         print("=" * 60)

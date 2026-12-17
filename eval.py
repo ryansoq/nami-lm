@@ -248,13 +248,11 @@ def main():
         print("🌊 nami-lm eval harness (Phase 6 + Phase 7)")
         print("=" * 60)
 
-    corpus, _ = load_corpus()
-    from train import make_tokenizer
-    tok = make_tokenizer(corpus)
-    model = GPTMini.load(str(WEIGHTS))
-    if model.vocab_size != tok.vocab_size:
-        print(f"⚠️  vocab mismatch: model={model.vocab_size} "
-              f"tokenizer={tok.vocab_size}; retrain")
+    from train import load_checkpoint
+    try:  # LM-02: the vocab saved with the weights, never rebuilt from corpus
+        model, tok = load_checkpoint(WEIGHTS.parent)
+    except (FileNotFoundError, ValueError) as e:
+        print(f"❌ {e}")
         sys.exit(2)
 
     p_x, p_s, p_p, p_m, p_n, p_v1 = _run_probes(model, tok, PERSONA_PROBES,

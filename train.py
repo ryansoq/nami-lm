@@ -138,6 +138,67 @@ def make_tokenizer(corpus):
     if os.environ.get("NAMI_VOCAB"):
         return WordTokenizer.load(os.environ["NAMI_VOCAB"])
     return WordTokenizer(corpus)
+
+
+def vocab_fingerprint(tok) -> str:
+    """LM-02: sha256 of the tokenizer name + the ORDERED vocab. Equal size is
+    not enough: [你,我,是] and [我,你,是] give 你 different IDs."""
+    import hashlib
+    vocab = getattr(tok, "vocab", None)
+    if vocab is None:                      # BPE: no list to hash, size only
+        vocab = f"<{tok.vocab_size} tokens>"
+    blob = json.dumps({"name": getattr(tok, "name", type(tok).__name__), "vocab": vocab},
+                      ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def save_vocab(tok, path) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"name": "WordTokenizer", "vocab": tok.vocab,
+                   "vocab_size": tok.vocab_size}, f, ensure_ascii=False)
+
+
+def load_checkpoint(model_dir):
+    """LM-02: the one way to load a checkpoint for inference / eval.
+
+    Reads model_weights.json and the tokenizer_vocab.json saved next to it --
+    never rebuilds the vocab from the corpus (IDs drift when the corpus
+    changes). Weights saved since LM-02 carry a vocab fingerprint and a
+    mismatch raises; older weights get a size check and a warning.
+    Returns (model, tokenizer)."""
+    import warnings
+    d = Path(model_dir)
+    weights = d / "model_weights.json"
+    if not weights.exists():
+        raise FileNotFoundError(f"{weights} missing -- train first, or point at a "
+                                "checkpoint dir (model_weights.json + tokenizer_vocab.json)")
+    if USE_BPE:
+        tok = BPETokenizer()
+    else:
+        vocab_path = d / "tokenizer_vocab.json"
+        if not vocab_path.exists():
+            raise FileNotFoundError(
+                f"{vocab_path} missing: these weights cannot be used without the "
+                "tokenizer_vocab.json written next to them by the same training run "
+                "(copy it from the run dir, e.g. runs/<label>/ or runs/best/). "
+                "Rebuilding it from the corpus is refused because the IDs would drift.")
+        tok = WordTokenizer.load(str(vocab_path))
+    model = GPTMini.load(str(weights))
+    if model.vocab_size != tok.vocab_size:
+        raise ValueError(f"vocab size mismatch in {d}: weights {model.vocab_size}, "
+                         f"tokenizer_vocab.json {tok.vocab_size}")
+    meta = getattr(model, "tokenizer_meta", None)
+    if meta and meta.get("fingerprint"):
+        if meta["fingerprint"] != vocab_fingerprint(tok):
+            raise ValueError(
+                f"tokenizer_vocab.json in {d} does not match the vocab these weights "
+                f"were trained with (fingerprint {meta['fingerprint'][:12]} vs "
+                f"{vocab_fingerprint(tok)[:12]}): same size, different token order "
+                "or tokenizer. Use the vocab file saved with the weights.")
+    else:
+        warnings.warn(f"{weights}: legacy checkpoint without a vocab fingerprint; "
+                      "only the vocab size was checked", stacklevel=2)
+    return model, tok
 TOK_DIR = HERE / "tokenizer"
 
 # HYP84: end-of-answer marker. Appended to every training sequence so the
@@ -404,7 +465,7 @@ class GPTMini(Module):
     # -----------------------------------------------------------------
     # Persistence — port of autochat's save/load
     # -----------------------------------------------------------------
-    def save(self, path):
+    def save(self, path, tokenizer=None):
         state = {
             "config": {
                 "vocab_size": self.vocab_size, "d_model": self.d_model,
@@ -443,6 +504,10 @@ class GPTMini(Module):
                 "ff_gate": b.ff.gate.W.data.tolist(),
                 "ff_w2": b.ff.w2.W.data.tolist(),
             })
+        if tokenizer is not None:           # LM-02: pin the exact vocab
+            state["tokenizer"] = {"name": getattr(tokenizer, "name", type(tokenizer).__name__),
+                                  "vocab_size": tokenizer.vocab_size,
+                                  "fingerprint": vocab_fingerprint(tokenizer)}
         with open(path, "w", encoding="utf-8") as f:
             json.dump(state, f)
         print(f"💾 Model saved to {path}")
@@ -453,6 +518,7 @@ class GPTMini(Module):
             state = json.load(f)
         cfg = state["config"]
         m = cls(**cfg)
+        m.tokenizer_meta = state.get("tokenizer")   # None for pre-LM-02 weights
         # Checkpoints are JSON (float64 text); cast to the parameter dtype
         # so a float64-trained checkpoint loads fine into a float32 model.
         _dt = m.token_emb.weight.data.dtype
@@ -582,6 +648,11 @@ def train(epochs: int = 200, lr: float = 0.002,
                   init.num_layers, init.max_seq_len)
         if mine != theirs:
             raise SystemExit(f"NAMI_INIT config {theirs} != this run {mine}")
+        fp = (init.tokenizer_meta or {}).get("fingerprint")
+        if fp and fp != vocab_fingerprint(tokenizer):
+            raise SystemExit("NAMI_INIT weights were trained with a different vocab "
+                             "order than this run's tokenizer (set NAMI_VOCAB to the "
+                             "tokenizer_vocab.json saved with them)")
         model = init
         print(f"🔁 init from {os.environ['NAMI_INIT']}")
     if os.environ.get("NAMI_LR"):
@@ -774,7 +845,7 @@ def train(epochs: int = 200, lr: float = 0.002,
 
     # Save weights so probe / chat modes can reuse them
     weights_path = HERE / "model_weights.json"
-    model.save(str(weights_path))
+    model.save(str(weights_path), tokenizer=tokenizer)
 
     # Pin the tokenizer vocab next to weights so inference doesn't have to
     # rebuild from corpus (which drifts as topics/daily files change). The
@@ -786,10 +857,7 @@ def train(epochs: int = 200, lr: float = 0.002,
     # was trained on.
     if isinstance(tokenizer, WordTokenizer):
         vocab_path = HERE / "tokenizer_vocab.json"
-        with open(vocab_path, "w", encoding="utf-8") as f:
-            json.dump({"name": "WordTokenizer",
-                       "vocab": tokenizer.vocab,
-                       "vocab_size": tokenizer.vocab_size}, f, ensure_ascii=False)
+        save_vocab(tokenizer, vocab_path)
         print(f"💾 Tokenizer vocab saved to {vocab_path} ({tokenizer.vocab_size} tokens)")
 
     # Log to experiments.jsonl
@@ -818,23 +886,11 @@ def train(epochs: int = 200, lr: float = 0.002,
 
 def _load_for_inference():
     """Common path for probe / chat: load weights + tokenizer."""
-    weights = HERE / "model_weights.json"
-    if not weights.exists():
-        print(f"❌ {weights} missing — run `python3 train.py` first to "
-              "produce a checkpoint")
+    try:
+        return load_checkpoint(HERE)   # LM-02: the vocab saved with the weights
+    except (FileNotFoundError, ValueError) as e:
+        print(f"❌ {e}")
         sys.exit(1)
-    corpus, _ = load_corpus()
-    if USE_BPE:
-        tokenizer = BPETokenizer()
-    else:
-        tokenizer = make_tokenizer(corpus)
-    model = GPTMini.load(str(weights))
-    if model.vocab_size != tokenizer.vocab_size:
-        print(f"⚠️  vocab mismatch: model has {model.vocab_size} but "
-              f"tokenizer rebuilt with {tokenizer.vocab_size}. Re-run "
-              "training so checkpoint and corpus stay in sync.")
-        sys.exit(1)
-    return model, tokenizer
 
 
 def probe():
