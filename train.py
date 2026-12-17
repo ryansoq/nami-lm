@@ -68,6 +68,29 @@ from numpy_grad.nn import (
 HERE = Path(__file__).parent
 
 
+def weighted_lm_loss(logits, targets, seq_w):
+    """LM-01: loss = mean_b(w_b * mean_t CE_bt), so each sequence's "w" (HYP30)
+    scales its own gradient. Returns (loss, unweighted) where unweighted is the
+    plain mean CE as a float (one download), for bpb logging comparable with
+    earlier runs. Batches come from length buckets, so mean_t is over equal T:
+    with all w equal to c this is exactly the old cross_entropy(...) * c."""
+    if "reduction" not in __import__("inspect").signature(cross_entropy).parameters:
+        raise RuntimeError(
+            f"numpy-grad at {Path(numpy_grad.__file__).parent.parent} is too old: "
+            "cross_entropy has no reduction= (needed for per-sequence weights, "
+            "LM-01). Update the checkout or point NUMPY_GRAD_PATH at a newer one.")
+    per_tok = cross_entropy(logits, targets, reduction="none")      # (B, T)
+    # Equal T in a batch, so mean_bt(w_b * CE_bt) == mean_b(w_b * mean_t CE_bt);
+    # one op fewer than reducing over t first.
+    w = Tensor(np.asarray(seq_w, dtype=DTYPE).reshape(-1, *([1] * (per_tok.data.ndim - 1))))
+    if per_tok.device == "cl":
+        w = w.to("cl")
+    loss = (per_tok * w).mean()
+    d = per_tok.data
+    host = np.asarray(d.to_host() if hasattr(d, "to_host") else d, dtype=np.float64)
+    return loss, float(host.mean())
+
+
 def _gpu_visible() -> bool:
     """True if pyopencl is installed and some OpenCL platform has a GPU."""
     try:
@@ -740,17 +763,18 @@ def train(epochs: int = 200, lr: float = 0.002,
                 batch = seqs[i:i + BATCH_SIZE]
                 inputs = np.array([s[0][:-1] for s in batch], dtype=np.int64)
                 targets = np.array([s[0][1:] for s in batch], dtype=np.int64)
-                # HYP30: per-batch weight = mean of per-sequence weights
-                batch_w = float(np.mean([s[1] for s in batch]))
+                # HYP30 / LM-01: each sequence's own weight scales its
+                # gradient (was: the batch's mean weight for everyone).
                 opt.zero_grad()
                 logits = model(inputs)
-                loss = cross_entropy(logits, targets) * batch_w
+                loss, unweighted = weighted_lm_loss(
+                    logits, targets, [s[1] for s in batch])
                 loss.backward()
                 clip_grad_norm_(model.parameters(), max_norm=0.5)
                 opt.step()
                 # Track UNWEIGHTED loss for bpb reporting (so bpb stays
                 # comparable to prior HYPs)
-                total_loss += float(loss.data) / batch_w * len(batch)
+                total_loss += unweighted * len(batch)
                 n_seqs += len(batch)
 
         avg_loss = total_loss / max(n_seqs, 1)
