@@ -58,14 +58,10 @@ _TOK = None
 def _load_model():
     global _MODEL, _TOK
     if _MODEL is None:
-        from train import GPTMini, WordTokenizer, BPETokenizer, USE_BPE, load_corpus
-        vocab_path = MODEL_DIR / "tokenizer_vocab.json"
-        if not USE_BPE and vocab_path.exists():
-            _TOK = WordTokenizer.load(str(vocab_path))
-        else:
-            texts, _ = load_corpus()
-            _TOK = BPETokenizer() if USE_BPE else WordTokenizer(texts)
-        _MODEL = GPTMini.load(str(MODEL_DIR / "model_weights.json"))
+        from train import load_checkpoint
+        # LM-02: weights + the vocab saved with them; a missing vocab raises
+        # (it used to be rebuilt from the corpus, with drifting IDs).
+        _MODEL, _TOK = load_checkpoint(MODEL_DIR)
         print(f"📂 Model loaded — vocab={_TOK.vocab_size}, params={_MODEL.param_count}", file=sys.stderr)
 
 

@@ -15,14 +15,13 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from train import GPTMini, WordTokenizer  # noqa: E402
+from train import load_checkpoint  # noqa: E402
 
 PREFIXES = ("今天天氣", "因為下雨", "海裡有", "我喜歡", "小明去")
 
 
 def samples(model_dir: Path) -> dict:
-    tok = WordTokenizer.load(str(model_dir / "tokenizer_vocab.json"))
-    model = GPTMini.load(str(model_dir / "model_weights.json"))
+    model, tok = load_checkpoint(model_dir)  # LM-02: fingerprint-checked
     eos = getattr(tok, "token2id", {}).get("∎")
     out = {}
     for p in PREFIXES:

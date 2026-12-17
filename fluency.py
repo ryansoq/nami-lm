@@ -336,10 +336,9 @@ def sample(model_dir: Path, prompts=PROMPTS, n_per_prompt: int = N_PER_PROMPT,
     os.environ["NAMI_DEVICE"] = "cpu"  # never touch the GPU
     import numpy as np
     sys.path.insert(0, str(HERE))
-    from train import GPTMini, WordTokenizer
+    from train import load_checkpoint
 
-    tok = WordTokenizer.load(str(model_dir / "tokenizer_vocab.json"))
-    model = GPTMini.load(str(model_dir / "model_weights.json"))
+    model, tok = load_checkpoint(model_dir)  # LM-02: fingerprint-checked
     eos = tok.token2id.get(EOS)
     rng = np.random.RandomState(seed)
     out = []
