@@ -38,6 +38,11 @@ So the summary gets a START line before training, runs/current.json records the
 run while it is in flight, and the next nightly prints a DIED line for a run
 that never finished. train.py runs with faulthandler so a native crash still
 leaves a stack in the log.
+
+Cool-down (2026-12-18): the 12/18 04:34 crash came in eval.py right after 90
+min of GPU training, and eval alone measured safe (86 C) by day. So the
+machine idles --cooldown-min minutes (default 5, $NAMI_COOLDOWN_MIN; 0 = off)
+between train.py and eval.py; the log records temps.csv before and after.
 """
 import argparse
 import hashlib
@@ -58,6 +63,46 @@ FLOOR = RUNS / "floor.json"  # highest kept stable/strict, the exam rule's floor
 ARTIFACTS = ("model_weights.json", "tokenizer_vocab.json")
 CORPUS = HERE / "data" / "phase0_qa.jsonl"
 CURRENT = RUNS / "current.json"   # present only while a run is in flight
+COOLDOWN_MIN = 5.0                 # idle minutes between train.py and eval.py
+TEMPS = Path(os.environ.get("NAMI_TEMPS", "D:/Nami/logs/temps.csv"))
+
+
+def cooldown_default() -> float:
+    """$NAMI_COOLDOWN_MIN, else COOLDOWN_MIN; a bad value falls back to it."""
+    try:
+        v = float(os.environ.get("NAMI_COOLDOWN_MIN", COOLDOWN_MIN))
+    except ValueError:
+        return COOLDOWN_MIN
+    return v if v >= 0 else COOLDOWN_MIN
+
+
+def last_temps(path: Path = None) -> str:
+    """Last row of temps.csv, or '' when there is none (never raises)."""
+    path = TEMPS if path is None else path
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 4096))
+            lines = f.read().decode("utf-8", "replace").strip().splitlines()
+        return lines[-1].strip() if lines else ""
+    except OSError:
+        return ""
+
+
+def cooldown(minutes: float, log, sleep=time.sleep, temps=last_temps) -> float:
+    """Idle `minutes` between train.py and eval.py so the heat from training
+    can drain before the eval chain loads the CPU. Returns seconds slept."""
+    secs = max(0.0, float(minutes)) * 60
+    if secs <= 0:
+        log.write("\n$ cool-down: off\n")
+        log.flush()
+        return 0.0
+    log.write(f"\n$ cool-down {minutes:g} min before eval (temps {temps() or 'n/a'})\n")
+    log.flush()
+    sleep(secs)
+    log.write(f"$ cool-down done (temps {temps() or 'n/a'})\n")
+    log.flush()
+    return secs
 
 
 def report_unfinished() -> None:
@@ -207,7 +252,7 @@ def decide(result: dict, prev: dict | None, floor: dict) -> bool:
     return False
 
 
-def main() -> int:
+def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="one nightly nami-lm experiment")
     ap.add_argument("--budget-min", type=float, default=90,
                     help="training wall-clock budget in minutes (default 90)")
@@ -231,10 +276,17 @@ def main() -> int:
                          "on 2026-12-14 came under full CPU load)")
     ap.add_argument("--no-synth", action="store_true",
                     help="train on the existing data/phase0_qa.jsonl")
+    ap.add_argument("--cooldown-min", type=float, default=cooldown_default(),
+                    help="idle minutes between train.py and eval.py (default "
+                         "$NAMI_COOLDOWN_MIN or %g; 0 = off)" % COOLDOWN_MIN)
     ap.add_argument("--ignore-stop", action="store_true")
     ap.add_argument("--save-run", default=None,
                     help="also copy this run's checkpoint to runs/<name>/, KEEP or not")
-    a = ap.parse_args()
+    return ap
+
+
+def main() -> int:
+    a = parser().parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
 
     if (HERE / "STOP").exists() and not a.ignore_stop:
@@ -322,6 +374,8 @@ def run(a, result, env, log_path, t0) -> int:
             print(f"NIGHTLY FAIL stage-1 weights not loaded (no '🔁 init from' line) — see {log_path}")
             return 1
 
+        result["cooldown_min"] = a.cooldown_min
+        cooldown(a.cooldown_min, log)
         log.write("\n$ eval.py\n")
         log.flush()
         ev = subprocess.run([py, "-u", "eval.py"], cwd=HERE, env=env,
