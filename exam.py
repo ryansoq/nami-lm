@@ -18,6 +18,17 @@ accepted keyword (ASCII case-insensitive). Items:
     python exam.py <model_dir>      # dir with model_weights.json + tokenizer_vocab.json
     python exam.py --v2 [dir]       # exam v2 (exam2_items.py, 400+ items)
     python exam.py --v2 --check     # v2 items vs training data (exact + near-dup)
+    python exam.py --choice [--full] [dir]   # option log-likelihood exam (50 v2 items)
+
+--choice (2026-12-18): does the model *know* an answer it fails to *say*? For
+each item in exam_choice_items.py it scores the gold answer and 2 distractors
+(other items' gold answers that miss this item's keywords) by
+log P(answer + ∎ | chat prompt) and checks that gold ranks first. Distractors
+come from all items ("any") or the same kind only ("same", harder). Scores:
+norm = mean log-prob per token, sum = total, pmi = sum - log P(answer | a
+content-free prompt "請回答？"), which removes the model's prior for its own
+persona-style answers. Generated answers (web_chat.chat, the exam v2 hit) are
+scored too, for the know/say 2x2. Chance is 1/3.
 
 Prints one line per item and `exam_summary={...}` at the end.
 """
@@ -297,6 +308,136 @@ def score_v2(model_dir: Path, quiet: bool = False) -> dict:
     return res
 
 
+CHOICE_NEUTRAL = "請回答？"  # PMI baseline: the answer after a content-free question
+CHOICE_KINDS = ("para", "everyday", "reason", "ocean", "unknown")
+
+
+def choice_items(full: bool = False) -> list[tuple[str, str, list, str]]:
+    """(question, gold answer, v2 keywords, kind) for each --choice item."""
+    import exam2_items
+    import exam_choice_items as ci
+    gold = dict(ci.GOLD, **(ci.FULL if full else {}))
+    v2 = {q: (kws, kind.split("-")[0]) for q, kws, kind in exam2_items.all_items()}
+    missing = [q for q in gold if q not in v2]
+    if missing:
+        raise ValueError(f"choice items not in exam v2: {missing}")
+    return [(q, a, v2[q][0], v2[q][1]) for q, a in gold.items()]
+
+
+def choice_distractors(q: str, gold: dict, kws: dict, pool, rng, k: int = 2,
+                       fallback=None) -> list[str]:
+    """k answers of other items in `pool` that differ from q's gold and miss
+    q's keywords. Falls back to `fallback` (all items) when the pool is too
+    small, e.g. "unknown" items all share one correct answer."""
+    cands = sorted({gold[o] for o in pool if o != q and gold[o] != gold[q]
+                    and not hit_v2(gold[o], kws[q])})
+    if len(cands) < k:
+        if fallback is None:
+            raise ValueError(f"not enough distractors for {q!r}")
+        return choice_distractors(q, gold, kws, fallback, rng, k)
+    return rng.sample(cands, k)
+
+
+def option_logp(model, prompt_ids: list, answer_ids: list) -> tuple[float, float, int]:
+    """(mean, sum, n) of log P(answer_ids | prompt_ids), teacher-forced.
+    The prompt is cut from the left so prompt + answer fit max_seq_len."""
+    import numpy as np
+    room = model.max_seq_len - len(answer_ids)
+    pid = list(prompt_ids)[-max(room, 1):]
+    ids = pid + list(answer_ids)
+    logits = np.asarray(model.forward(ids[:-1]).data, dtype=np.float64)
+    logits = logits.reshape(-1, logits.shape[-1])
+    lp = logits - logits.max(-1, keepdims=True)
+    lp = lp - np.log(np.exp(lp).sum(-1, keepdims=True))
+    s = float(sum(lp[len(pid) - 1 + i, t] for i, t in enumerate(answer_ids)))
+    return s / len(answer_ids), s, len(answer_ids)
+
+
+def _argmax0(xs) -> int:
+    """1 if the first option (gold) strictly beats every distractor."""
+    return int(all(xs[0] > x for x in xs[1:]))
+
+
+def score_choice(model_dir: Path, full: bool = False, quiet: bool = False,
+                 seed: int = 0, gen: bool = True) -> dict:
+    import random
+    import numpy as np
+    import web_chat
+    web_chat.MODEL_DIR = Path(model_dir)
+    web_chat._MODEL = web_chat._TOK = None
+    web_chat._load_model()
+    model, tok = web_chat._MODEL, web_chat._TOK
+    eos = tok.token2id["∎"]
+    items = choice_items(full)
+    gold = {q: a for q, a, _, _ in items}
+    kws = {q: k for q, _, k, _ in items}
+    kind_of = {q: kd for q, _, _, kd in items}
+    qs = list(gold)
+    rng = random.Random(seed)
+    neutral = tok.encode(CHOICE_NEUTRAL)
+    cache = {}
+
+    def lp(prompt, a):
+        key = (tuple(prompt), a)
+        if key not in cache:
+            cache[key] = option_logp(model, prompt, tok.encode(a) + [eos])
+        return cache[key]
+
+    rows = []
+    for q in qs:
+        prompt = tok.encode(web_chat._pick_prompt(
+            web_chat._normalize(q).rstrip("?？") + "？"))
+        row = {"q": q, "kind": kind_of[q], "gold": gold[q],
+               "oov": [t for t in tok._tokenize(gold[q]) if t not in tok.token2id]}
+        if gen:
+            np.random.seed(0)
+            row["gen"] = web_chat.chat(q)
+            row["gen_hit"] = int(hit_v2(row["gen"], kws[q]))
+        for mode, pool in (("any", qs), ("same", [o for o in qs if kind_of[o] == kind_of[q]])):
+            opts = [gold[q]] + choice_distractors(q, gold, kws, pool, rng, fallback=qs)
+            sc = [lp(prompt, o) for o in opts]
+            pmi = [s[1] - lp(neutral, o)[1] for s, o in zip(sc, opts)]
+            row[mode] = {"opts": opts,
+                         "norm": [round(s[0], 3) for s in sc],
+                         "sum": [round(s[1], 2) for s in sc],
+                         "pmi": [round(x, 2) for x in pmi],
+                         "ok_norm": _argmax0([s[0] for s in sc]),
+                         "ok_sum": _argmax0([s[1] for s in sc]),
+                         "ok_pmi": _argmax0(pmi)}
+        rows.append(row)
+        if not quiet:
+            g = "" if not gen else f" gen{'✅' if row['gen_hit'] else '❌'} → {row['gen']!r}"
+            print(f"  {'✅' if row['any']['ok_norm'] else '❌'}any "
+                  f"{'✅' if row['any']['ok_pmi'] else '❌'}pmi "
+                  f"{'✅' if row['same']['ok_norm'] else '❌'}same [{row['kind']}] {q}{g}",
+                  flush=True)
+
+    def agg(rs):
+        out = {"n": len(rs)}
+        for mode in ("any", "same"):
+            for sc in ("norm", "sum", "pmi"):
+                out[f"{mode}_{sc}"] = sum(r[mode][f"ok_{sc}"] for r in rs)
+        if gen:
+            out["gen_hit"] = sum(r["gen_hit"] for r in rs)
+        return out
+
+    res = {"choice_total": sum(r["any"]["ok_norm"] for r in rows),
+           "choice_pmi_total": sum(r["any"]["ok_pmi"] for r in rows),
+           "choice_all": len(rows), "variant": "full" if full else "short",
+           "all": agg(rows),
+           "by_kind": {k: agg([r for r in rows if r["kind"] == k]) for k in CHOICE_KINDS},
+           "oov_items": [r["q"] for r in rows if r["oov"]], "rows": rows}
+    if gen:  # know = gold ranks first (any/norm); say = generated answer hits
+        know = [r["any"]["ok_norm"] for r in rows]
+        say = [r["gen_hit"] for r in rows]
+        res["know_say"] = {
+            "know_and_say": sum(k and s for k, s in zip(know, say)),
+            "know_not_say": sum(k and not s for k, s in zip(know, say)),
+            "say_not_know": sum(s and not k for k, s in zip(know, say)),
+            "neither": sum(not k and not s for k, s in zip(know, say))}
+    return res
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
@@ -308,6 +449,22 @@ def main():
             print(f"  OVERLAP {j:.2f} {q!r} ~ {t!r}")
         print(f"exam2 overlap: {len(hits)} item(s)")
         return 1 if hits else 0
+    if "--choice" in sys.argv:
+        print(f"📝 choice exam on {d}")
+        r = score_choice(d, full="--full" in sys.argv, quiet="--quiet" in sys.argv)
+        kinds = ", ".join(f"{k} {v['any_norm']}/{v['any_pmi']}/{v['n']}"
+                          for k, v in r["by_kind"].items())
+        print(f"📊 Choice exam ({r['variant']}): any/norm {r['choice_total']}/{r['choice_all']}, "
+              f"any/pmi {r['choice_pmi_total']}/{r['choice_all']}, "
+              f"same/norm {r['all']['same_norm']}/{r['choice_all']} "
+              f"[norm/pmi/n: {kinds}] chance {r['choice_all'] / 3:.1f}")
+        if "know_say" in r:
+            print(f"   know&say {r['know_say']['know_and_say']}, know-not-say "
+                  f"{r['know_say']['know_not_say']}, say-not-know "
+                  f"{r['know_say']['say_not_know']}, neither {r['know_say']['neither']}")
+        summary = {k: v for k, v in r.items() if k != "rows"}
+        print(f"choice_summary={json.dumps(summary, ensure_ascii=False)}")
+        return 0
     if "--v2" in sys.argv:
         print(f"📝 exam v2 on {d}")
         r = score_v2(d, quiet="--quiet" in sys.argv)
