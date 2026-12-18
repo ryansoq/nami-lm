@@ -10,7 +10,8 @@ options. So assistant v0 = classification + a fixed reply format:
     must rank strictly first. Two option styles: the bare label word ("回報")
     and a short label sentence ("這是一個回報。").
   * ACK_HELDOUT: 30 task messages for the acknowledge format
-    ("Nami：請幫我X" -> "收到，我會X。"). They are held out: the staging
+    ("Nami：請幫我X" -> "收到，我會X。", 我/你 flipped inside X). They are
+    held out: the staging
     drafts (assistant-v0-draft-*.jsonl) must not contain these tasks.
 
 Every character here is in the runs/stage1 vocab (tests check it).
@@ -179,13 +180,20 @@ ACK_HELDOUT = [
 ]
 
 
+def flip_pronoun(task: str) -> str:
+    """The copied task is said back to the speaker: 我 <-> 你/妳 (妳 -> 我).
+    "提醒我明天帶傘" -> "提醒你明天帶傘"."""
+    return "".join({"我": "你", "你": "我", "妳": "我"}.get(c, c) for c in task)
+
+
 def ack_reply(task: str) -> str:
-    """The reply format taught by the drafts: 收到，我會<task>。"""
-    return f"收到，我會{task}。"
+    """The reply format taught by the drafts: 收到，我會<task, pronoun flipped>。"""
+    return f"收到，我會{flip_pronoun(task)}。"
 
 
 def ack_ok(reply: str, task: str) -> dict:
-    """fmt: starts with 收到 and says 我會; copy: also contains the task phrase."""
+    """fmt: starts with 收到 and says 我會; copy: also contains the task phrase
+    with its pronoun flipped (flip_pronoun)."""
     r = reply.strip()
     fmt = r.startswith("收到") and "我會" in r
-    return {"fmt": int(fmt), "copy": int(fmt and task in r)}
+    return {"fmt": int(fmt), "copy": int(fmt and flip_pronoun(task) in r)}

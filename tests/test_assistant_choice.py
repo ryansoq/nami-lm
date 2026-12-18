@@ -41,6 +41,15 @@ class Bank(unittest.TestCase):
         self.assertEqual(ac.ack_ok("收到，我會去做。", t), {"fmt": 1, "copy": 0})
         self.assertEqual(ac.ack_ok("很重要", t), {"fmt": 0, "copy": 0})
 
+    def test_pronoun_flip(self):
+        self.assertEqual(ac.ack_reply("提醒我明天帶傘"), "收到，我會提醒你明天帶傘。")
+        self.assertEqual(ac.ack_reply("找一下我的筆"), "收到，我會找一下你的筆。")
+        self.assertEqual(ac.ack_reply("告訴妳的老師"), "收到，我會告訴我的老師。")
+        self.assertEqual(ac.ack_reply("整理今天的筆記"), "收到，我會整理今天的筆記。")
+        r = ac.ack_reply("提醒我五點出門")
+        self.assertEqual(ac.ack_ok(r, "提醒我五點出門"), {"fmt": 1, "copy": 1})
+        self.assertEqual(ac.ack_ok("收到，我會提醒我五點出門。", "提醒我五點出門")["copy"], 0)
+
     @unittest.skipUnless(STAGE1_VOCAB.exists(), "no runs/stage1 vocab")
     def test_in_stage1_vocab(self):
         from train import WordTokenizer
@@ -67,6 +76,21 @@ class Bank(unittest.TestCase):
                     self.assertNotIn(t, r["q"] + r["a"], (p.name, r))
             msgs = {m for m, _, _ in ac.ITEMS}
             self.assertFalse(msgs & {r["q"] for r in rows}, p.name)
+
+    @unittest.skipUnless(DRAFTS.exists(), "no staging drafts dir")
+    def test_cls_drafts_do_not_overlap_bank(self):
+        bank = [m for m, _, _ in ac.ITEMS]
+        frames = [ac.TYPE_FRAME.format(m) for m in bank] + [ac.URGENCY_FRAME.format(m) for m in bank]
+        for p in DRAFTS.glob("assistant-v0-cls-draft-*.jsonl"):
+            with open(p, encoding="utf-8") as f:
+                rows = [json.loads(line) for line in f if line.strip()]
+            for r in rows:
+                self.assertNotIn(r["q"], frames, (p.name, r))
+                for m in bank:
+                    self.assertNotIn(m, r["q"], (p.name, r))
+                opts = [o for st in (ac.TYPE_OPTIONS, ac.URGENCY_OPTIONS) for d in st.values()
+                        for o in d.values()]
+                self.assertIn(r["a"], opts, (p.name, r))
 
 
 class ClassifyItem(unittest.TestCase):
