@@ -19,6 +19,7 @@ accepted keyword (ASCII case-insensitive). Items:
     python exam.py --v2 [dir]       # exam v2 (exam2_items.py, 400+ items)
     python exam.py --v2 --check     # v2 items vs training data (exact + near-dup)
     python exam.py --choice [--full] [dir]   # option log-likelihood exam (50 v2 items)
+    python exam.py --assistant [--no-gen] [dir]  # assistant v0: type/urgency + ack format
 
 --choice (2026-12-18): does the model *know* an answer it fails to *say*? For
 each item in exam_choice_items.py it scores the gold answer and 2 distractors
@@ -438,6 +439,73 @@ def score_choice(model_dir: Path, full: bool = False, quiet: bool = False,
     return res
 
 
+def classify_item(lp, frame: str, msg: str, options: dict, gold: str) -> dict:
+    """One assistant classification item. `options` maps label -> option text;
+    `lp(prompt_text, option_text)` returns option_logp's (mean, sum, n).
+    norm = mean log-prob per token; pmi = sum - sum under the empty-message
+    frame (removes the model's prior for each label). The prediction is the
+    argmax; ok means the gold label strictly beats every other label."""
+    labels = list(options)
+    sc = {l: lp(frame.format(msg), options[l]) for l in labels}
+    pmi = {l: sc[l][1] - lp(frame.format(""), options[l])[1] for l in labels}
+    out = {}
+    for name, val in (("norm", {l: sc[l][0] for l in labels}), ("pmi", pmi)):
+        pred = max(labels, key=lambda l: val[l])
+        out[f"pred_{name}"] = pred
+        out[f"ok_{name}"] = _argmax0([val[gold]] + [val[l] for l in labels if l != gold])
+    return out
+
+
+def score_assistant(model_dir: Path, quiet: bool = False, gen: bool = True) -> dict:
+    """Assistant v0 bank (assistant_choice_items.py): message type and urgency
+    by option likelihood (word and sentence options, norm and PMI), plus the
+    acknowledge-format rate on the held-out task messages when gen=True."""
+    from collections import Counter
+    import numpy as np
+    import assistant_choice_items as ac
+    import web_chat
+    web_chat.MODEL_DIR = Path(model_dir)
+    web_chat._MODEL = web_chat._TOK = None
+    web_chat._load_model()
+    model, tok = web_chat._MODEL, web_chat._TOK
+    eos = tok.token2id["∎"]
+    cache = {}
+
+    def lp(prompt, a):
+        key = (prompt, a)
+        if key not in cache:
+            cache[key] = option_logp(model, tok.encode(prompt), tok.encode(a) + [eos])
+        return cache[key]
+
+    tasks = (("type", ac.TYPE_FRAME, ac.TYPE_OPTIONS, 1),
+             ("urgency", ac.URGENCY_FRAME, ac.URGENCY_OPTIONS, 2))
+    res = {"n": len(ac.ITEMS), "tasks": {}, "rows": []}
+    for task, frame, styles, col in tasks:
+        golds = [it[col] for it in ac.ITEMS]
+        t = res["tasks"][task] = {"majority": max(Counter(golds).values()),
+                                  "chance": round(len(ac.ITEMS) / len(styles["word"]), 1)}
+        for style, opts in styles.items():
+            rs = [classify_item(lp, frame, it[0], opts, it[col]) for it in ac.ITEMS]
+            for sc in ("norm", "pmi"):
+                t[f"{style}_{sc}"] = sum(r[f"ok_{sc}"] for r in rs)
+                t[f"{style}_{sc}_preds"] = dict(Counter(r[f"pred_{sc}"] for r in rs))
+            for it, r in zip(ac.ITEMS, rs):
+                res["rows"].append({"msg": it[0], "task": task, "style": style,
+                                    "gold": it[col], **r})
+    if gen:
+        acks = []
+        for task in ac.ACK_HELDOUT:
+            np.random.seed(0)
+            reply = web_chat.chat(ac.ACK_PREFIX + task)
+            acks.append({"task": task, "reply": reply, **ac.ack_ok(reply, task)})
+            if not quiet:
+                print(f"  {'✅' if acks[-1]['fmt'] else '❌'} {ac.ACK_PREFIX}{task} → {reply!r}",
+                      flush=True)
+        res["ack"] = {"n": len(acks), "fmt": sum(a["fmt"] for a in acks),
+                      "copy": sum(a["copy"] for a in acks), "rows": acks}
+    return res
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
@@ -449,6 +517,21 @@ def main():
             print(f"  OVERLAP {j:.2f} {q!r} ~ {t!r}")
         print(f"exam2 overlap: {len(hits)} item(s)")
         return 1 if hits else 0
+    if "--assistant" in sys.argv:
+        print(f"📝 assistant v0 exam on {d}")
+        r = score_assistant(d, quiet="--quiet" in sys.argv, gen="--no-gen" not in sys.argv)
+        for task, t in r["tasks"].items():
+            print(f"📊 {task}: word norm {t['word_norm']}/{r['n']}, word pmi {t['word_pmi']}/{r['n']}, "
+                  f"sentence norm {t['sentence_norm']}/{r['n']}, sentence pmi "
+                  f"{t['sentence_pmi']}/{r['n']} (chance {t['chance']}, majority {t['majority']})")
+        if "ack" in r:
+            print(f"📊 acknowledge: format {r['ack']['fmt']}/{r['ack']['n']}, "
+                  f"copied task {r['ack']['copy']}/{r['ack']['n']}")
+        summary = {k: v for k, v in r.items() if k != "rows"}
+        if "ack" in summary:
+            summary["ack"] = {k: v for k, v in r["ack"].items() if k != "rows"}
+        print(f"assistant_summary={json.dumps(summary, ensure_ascii=False)}")
+        return 0
     if "--choice" in sys.argv:
         print(f"📝 choice exam on {d}")
         r = score_choice(d, full="--full" in sys.argv, quiet="--quiet" in sys.argv)
