@@ -14,6 +14,11 @@ rem 2026-12-17 (E7, Ryan OK): fine-tune every night from the fixed kids stage-1
 rem checkpoint (E7 two-stage: exam v2 +20, fluency +10 over from-scratch, 3 seeds).
 rem nightly.py: --stage1 none trains from scratch again.
 if not defined NAMI_STAGE1 set NAMI_STAGE1=runs\stage1
+rem 2026-12-19 (Ryan OK): train with the numpy-grad-compiler GPU step from the
+rem pinned checkout D:\ngc-train (compiler main 6157dd2, numpy-grad 03debed in
+rem .deps); falls back to train.py on failure. NAMI_TRAINER=numpy = old path.
+if not defined NAMI_TRAINER set NAMI_TRAINER=compiler
+if not defined NAMI_NGC set NAMI_NGC=D:\ngc-train
 if not exist logs mkdir logs
 "%~dp0.venv\Scripts\python.exe" -u nightly.py %* >> logs\nightly-summary.txt 2>&1
 set RC=%ERRORLEVEL%

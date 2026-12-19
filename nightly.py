@@ -3,7 +3,8 @@
 One unattended nami-lm experiment: rebuild corpus → train (time-budgeted) →
 eval → keep the checkpoint only if it beats the best so far.
 
-    python nightly.py                      # 90-min training budget
+    python nightly.py                      # compiler GPU trainer, 65 epochs
+    python nightly.py --trainer numpy      # train.py, 20-min budget
     python nightly.py --budget-min 5       # smoke test
     python nightly.py --label hyp93-xyz    # tag the run in runs/history.jsonl
 
@@ -38,6 +39,12 @@ So the summary gets a START line before training, runs/current.json records the
 run while it is in flight, and the next nightly prints a DIED line for a run
 that never finished. train.py runs with faulthandler so a native crash still
 leaves a stack in the log.
+
+GPU trainer (2026-12-19): --trainer compiler (default) trains with the
+numpy-grad-compiler GPU step from the pinned checkout --ngc (D:/ngc-train) for
+--epochs 65; on any failure to start or error it falls back to train.py. Both
+hold D:/gpu-train.lock, share a --gpu-max-min 20 cap and stop at 95 C; see
+train(). The summary line says which trainer ran ("trainer compiler 98s").
 
 Cool-down (2026-12-18): the 12/18 04:34 crash came in eval.py right after 90
 min of GPU training, and eval alone measured safe (86 C) by day. So the
@@ -103,6 +110,230 @@ def cooldown(minutes: float, log, sleep=time.sleep, temps=last_temps) -> float:
     log.write(f"$ cool-down done (temps {temps() or 'n/a'})\n")
     log.flush()
     return secs
+
+
+# GPU trainer (2026-12-19, Ryan OK). The nightly trains with the
+# numpy-grad-compiler GPU step (numpy_grad_compiler.nami_train, a drop-in for
+# train.py --auto) from a pinned checkout ($NAMI_NGC, default D:/ngc-train at
+# compiler main 6157dd2, with numpy-grad 03debed in .deps/). Same corpus, init,
+# np.random order and lr schedule as train.py; the v1b A/B (same 22,204 steps)
+# took 90.7 s vs 1020.5 s with equal scores. It trains a fixed epoch count
+# (--epochs, default 65 = what the 20-min numpy-grad nightly reached on
+# 2026-12-19), not 11x more. Every training attempt holds D:/gpu-train.lock,
+# stays inside --gpu-max-min (20) of GPU time, and is stopped at 95 C (last
+# row of temps.csv). If the compiler path cannot start or fails, train.py
+# (numpy-grad) runs instead in the GPU time left; a thermal stop ends the
+# night with a FAIL line instead (no second GPU run on a hot machine).
+TRAINERS = ("compiler", "numpy")
+NGC_DIR = Path(os.environ.get("NAMI_NGC", "D:/ngc-train"))
+GPU_LOCK = Path(os.environ.get("NAMI_GPU_LOCK", "D:/gpu-train.lock"))
+GPU_MAX_MIN = 20.0       # GPU minutes per nightly, lock to lock
+TEMP_LIMIT = 95.0        # C, CPU or GPU
+COMPILER_EPOCHS = 65
+TEMP_COLS = ("cpu_pkg_c", "cpu_core_max_c", "gpu_core_c", "gpu_hot_c")
+
+
+def env_default(name: str, default, cast=str):
+    try:
+        return cast(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def hot(limit: float = TEMP_LIMIT, path: Path = None) -> str | None:
+    """'gpu_hot_c=95.0' if the last temps.csv row has a CPU/GPU column at or
+    above limit, else None (also when there is no readable file)."""
+    path = TEMPS if path is None else path
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            header = f.readline().strip().split(",")
+    except OSError:
+        return None
+    row = dict(zip(header, last_temps(path).split(",")))
+    for c in TEMP_COLS:
+        try:
+            v = float(row.get(c, "nan"))
+        except ValueError:
+            continue
+        if v >= limit:
+            return f"{c}={v:g}"
+    return None
+
+
+class GpuLock:
+    """Hold D:/gpu-train.lock (name, start, pid) while training. Waits while
+    someone else holds it (up to wait_min, then TimeoutError); deletes it on
+    exit, also on failure, but only if it is still ours."""
+
+    def __init__(self, path: Path, name: str, wait_min: float = 60.0, poll: float = 20.0,
+                 log=None, sleep=time.sleep):
+        self.path, self.name, self.wait_min, self.poll = Path(path), name, wait_min, poll
+        self.log, self.sleep, self.mine, self.waited = log, sleep, None, 0.0
+
+    def _say(self, msg):
+        if self.log is not None:
+            self.log.write(f"$ gpu lock: {msg}\n")
+            self.log.flush()
+
+    def __enter__(self):
+        t0 = time.time()
+        while True:
+            mine = (f"{self.name}\nstart {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+                    f"pid {os.getpid()}\n")
+            try:
+                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                self.waited = time.time() - t0
+                try:
+                    who = self.path.read_text(errors="replace").splitlines()[:1]
+                except OSError:
+                    who = ["?"]
+                if self.waited >= self.wait_min * 60:
+                    raise TimeoutError(f"{self.path} still held by {who} after "
+                                       f"{self.wait_min:g} min")
+                self._say(f"waiting, held by {who}")
+                self.sleep(min(self.poll, self.wait_min * 60 - self.waited))
+                continue
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(mine)
+            self.mine = mine
+            self._say(f"taken {time.strftime('%H:%M:%S')} after {self.waited:.0f} s wait")
+            return self
+
+    def __exit__(self, *exc):
+        try:
+            if self.mine and self.path.read_text(encoding="utf-8", errors="replace") == self.mine:
+                self.path.unlink()
+                self._say(f"released {time.strftime('%H:%M:%S')}")
+        except OSError as e:
+            self._say(f"could not remove {self.path}: {e}")
+        return False
+
+
+def run_guarded(cmd, log, env, deadline_s: float, hot_fn=hot, poll: float = 2.0,
+                sleep=time.sleep) -> tuple[int, str | None]:
+    """Run cmd (output to log) and stop it at the deadline or at TEMP_LIMIT.
+    Returns (returncode, None | 'deadline ...' | 'thermal ...'). Only the
+    child we started is terminated."""
+    log.write(f"\n$ {' '.join(map(str, cmd))}\n")
+    log.flush()
+    t0 = time.time()
+    try:
+        p = subprocess.Popen(cmd, cwd=HERE, env=env, stdout=log, stderr=subprocess.STDOUT)
+    except OSError as e:
+        log.write(f"$ could not start: {e}\n")
+        return 127, None
+    why = None
+    try:
+        while p.poll() is None:
+            sleep(poll)
+            if time.time() - t0 > deadline_s:
+                why = f"deadline {deadline_s / 60:.1f} min"
+            else:
+                h = hot_fn()
+                if h:
+                    why = f"thermal {h} >= {TEMP_LIMIT:g} C"
+            if why:
+                p.terminate()
+                break
+    finally:
+        if p.poll() is None and why is None:  # interrupted: never leave it behind
+            p.terminate()
+        p.wait()
+    if why:
+        log.write(f"\n$ stopped: {why}\n")
+        log.flush()
+    return p.returncode, why
+
+
+def compiler_cmd(py: str, ngc: Path, epochs: int) -> list:
+    return [py, "-u", "-m", "numpy_grad_compiler.nami_train", "--epochs", str(epochs),
+            "--repo", str(HERE)]
+
+
+def compiler_env(env: dict, ngc: Path) -> dict:
+    """train.py's env plus the pinned compiler checkout and its numpy-grad."""
+    out = dict(env, PYTHONPATH=str(ngc))
+    deps = ngc / ".deps" / "numpy-grad"
+    if deps.is_dir():
+        out["NUMPY_GRAD_PATH"] = str(deps)
+    return out
+
+
+def compiler_problem(ngc: Path) -> str | None:
+    """Why the compiler trainer cannot even start, or None."""
+    if not (ngc / "numpy_grad_compiler" / "nami_train.py").is_file():
+        return f"no {ngc / 'numpy_grad_compiler' / 'nami_train.py'}"
+    return None
+
+
+def train(a, log, env, log_path, result, run_cmd=run_guarded) -> str | None:
+    """Train once with a.trainer (falling back to numpy-grad), holding the GPU
+    lock. Sets result['trainer'] etc. Returns None on success, else the FAIL
+    message for the summary line."""
+    py = sys.executable
+    init_w = a.stage1_dir / "model_weights.json" if a.stage1_dir is not None else None
+    gpu_s = a.gpu_max_min * 60
+
+    def segment_ok(marker):
+        if init_w is None:
+            return True
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+        return init_was_loaded(text[text.rfind(marker):], init_w)
+
+    def mark(name):
+        m = f"\n$ ===== trainer {name} ({time.strftime('%H:%M:%S')}) =====\n"
+        log.write(m)
+        log.flush()
+        return m.strip()
+
+    try:
+        lock = GpuLock(GPU_LOCK, f"nami-lm nightly [{a.label}] pid {os.getpid()}",
+                       wait_min=a.lock_wait_min, log=log)
+        lock.__enter__()
+    except (TimeoutError, OSError) as e:
+        result["trainer"] = "none"
+        return f"GPU lock: {e}"
+    try:
+        t_start = time.time()
+        reason = None
+        if a.trainer == "compiler":
+            reason = compiler_problem(a.ngc)
+            if reason is None:
+                m = mark("compiler")
+                rc, why = run_cmd(compiler_cmd(py, a.ngc, a.epochs), log,
+                                  compiler_env(env, a.ngc), gpu_s)
+                if why and why.startswith("thermal"):
+                    result["trainer"] = "compiler (stopped)"
+                    return f"{why} during compiler training — GPU run stopped, no fallback"
+                if rc == 0 and not why and segment_ok(m):
+                    result["trainer"] = "compiler"
+                    result["train_s"] = round(time.time() - t_start)
+                    result["train_epochs_target"] = a.epochs
+                    return None
+                reason = why or (f"rc={rc}" if rc else "stage-1 init not loaded")
+            log.write(f"\n$ compiler trainer failed ({reason}); falling back to train.py\n")
+            log.flush()
+            result["fallback"] = f"compiler {reason}"[:160]
+        left_min = (gpu_s - (time.time() - t_start)) / 60
+        budget = min(a.budget_min, left_min - 2)  # 2 min for start-up, probe, save
+        if budget < 1:
+            result["trainer"] = "none"
+            return f"no GPU time left for the numpy fallback ({left_min:.1f} min)"
+        m = mark("numpy")
+        rc, why = run_cmd([py, "-u", "train.py", "--auto"], log,
+                          dict(env, NAMI_TIME_BUDGET_MIN=f"{budget:g}"), left_min * 60)
+        result["trainer"] = "numpy" + (" (fallback)" if reason else "")
+        result["train_s"] = round(time.time() - t_start)
+        if why:
+            return f"train.py stopped: {why}"
+        if rc != 0:
+            return f"train.py rc={rc}"
+        if not segment_ok(m):
+            return "stage-1 weights not loaded (no '🔁 init from' line)"
+        return None
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def report_unfinished() -> None:
@@ -254,8 +485,9 @@ def decide(result: dict, prev: dict | None, floor: dict) -> bool:
 
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="one nightly nami-lm experiment")
-    ap.add_argument("--budget-min", type=float, default=90,
-                    help="training wall-clock budget in minutes (default 90)")
+    ap.add_argument("--budget-min", type=float, default=20,
+                    help="train.py wall-clock budget in minutes (default 20; also "
+                         "capped by --gpu-max-min); the compiler trainer uses --epochs")
     # Cosine length stays 60 epochs on the GPU too. HYP74 stretched the
     # cosine over the whole budget (239 ep) and scored worse than the fixed
     # 60 (strict 37 vs 38); cosine length has an optimum for d96 on this
@@ -279,6 +511,22 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--cooldown-min", type=float, default=cooldown_default(),
                     help="idle minutes between train.py and eval.py (default "
                          "$NAMI_COOLDOWN_MIN or %g; 0 = off)" % COOLDOWN_MIN)
+    ap.add_argument("--trainer", choices=TRAINERS,
+                    default=os.environ.get("NAMI_TRAINER", "compiler"),
+                    help="compiler = numpy-grad-compiler GPU step from --ngc, falls "
+                         "back to numpy on failure; numpy = train.py "
+                         "(default $NAMI_TRAINER or compiler)")
+    ap.add_argument("--epochs", type=int,
+                    default=env_default("NAMI_TRAIN_EPOCHS", COMPILER_EPOCHS, int),
+                    help="compiler trainer: epochs to train (default $NAMI_TRAIN_EPOCHS "
+                         "or %d, what the 20-min numpy-grad nightly reaches)" % COMPILER_EPOCHS)
+    ap.add_argument("--ngc", type=Path, default=NGC_DIR,
+                    help="pinned numpy-grad-compiler checkout (default $NAMI_NGC or %s)" % NGC_DIR)
+    ap.add_argument("--gpu-max-min", type=float, default=GPU_MAX_MIN,
+                    help="GPU minutes per night, all training attempts together "
+                         "(default %g); numpy training is capped to fit" % GPU_MAX_MIN)
+    ap.add_argument("--lock-wait-min", type=float, default=60.0,
+                    help="wait at most this long for %s (default 60)" % GPU_LOCK)
     ap.add_argument("--ignore-stop", action="store_true")
     ap.add_argument("--save-run", default=None,
                     help="also copy this run's checkpoint to runs/<name>/, KEEP or not")
@@ -313,6 +561,7 @@ def main() -> int:
             print(f"NIGHTLY FAIL {e}")
             return 1
     a.stage1_dir = stage1
+    a.ngc = a.ngc if a.ngc.is_absolute() else HERE / a.ngc
     a.cosine_epochs = cosine_for(a.cosine_epochs, stage1 is not None)
     if a.cosine_epochs:
         env["NAMI_COSINE_EPOCHS"] = str(a.cosine_epochs)
@@ -323,7 +572,8 @@ def main() -> int:
               "budget_min": a.budget_min, "log": str(log_path.relative_to(HERE)),
               "seed": int(env.get("NAMI_SEED", "42")),
               "cosine_epochs": a.cosine_epochs,
-              "dtype": env.get("NAMI_DTYPE", "float32")}
+              "dtype": env.get("NAMI_DTYPE", "float32"),
+              "trainer_requested": a.trainer}
     if stage1 is not None:
         result["stage1"] = str(stage1.relative_to(HERE) if stage1.is_relative_to(HERE) else stage1)
         result["stage1_md5"] = hashlib.md5(
@@ -331,7 +581,8 @@ def main() -> int:
         result["lr"] = env["NAMI_LR"]
 
     print(f"NIGHTLY {result['ts']} START [{a.label}] pid {os.getpid()} "
-          f"budget {a.budget_min:g}m threads {a.threads} log {result['log']}",
+          f"budget {a.budget_min:g}m threads {a.threads} trainer {a.trainer}"
+          f"{f' ep {a.epochs}' if a.trainer == 'compiler' else ''} log {result['log']}",
           flush=True)
     CURRENT.write_text(json.dumps({**result, "pid": os.getpid()},
                                   ensure_ascii=False), encoding="utf-8")
@@ -363,15 +614,11 @@ def run(a, result, env, log_path, t0) -> int:
             log.flush()
         result["corpus_md5"] = hashlib.md5(CORPUS.read_bytes()).hexdigest()[:10]
 
-        # Hard stop well past the budget in case training wedges.
-        rc = sh([py, "-u", "train.py", "--auto"], log, env,
-                timeout=a.budget_min * 60 * 1.5 + 1800)
-        if rc != 0:
-            print(f"NIGHTLY FAIL train.py rc={rc} — see {log_path}")
-            return 1
-        if a.stage1_dir is not None and not init_was_loaded(
-                log_path.read_text(encoding="utf-8"), a.stage1_dir / "model_weights.json"):
-            print(f"NIGHTLY FAIL stage-1 weights not loaded (no '🔁 init from' line) — see {log_path}")
+        # GPU lock, deadline, 95 C stop and the compiler -> numpy fallback: train().
+        err = train(a, log, env, log_path, result)
+        if err:
+            print(f"NIGHTLY {result['ts']} FAIL {err} [trainer {result.get('trainer')}] "
+                  f"— see {log_path}")
             return 1
 
         result["cooldown_min"] = a.cooldown_min
@@ -497,6 +744,8 @@ def run(a, result, env, log_path, t0) -> int:
           f"fluency {result.get('fluency_new', '?')} (best {result.get('fluency_best', '?')}) "
           f"bpb {bpb_s} "
           f"ep {result['epochs']} {result['minutes']:.0f}m "
+          f"trainer {result.get('trainer', '?')} {result.get('train_s', '?')}s "
+          f"{('(' + result['fallback'][:80] + ') ') if result.get('fallback') else ''}"
           f"[{a.label}] {result.get('note', '')}".rstrip())
     return 0
 

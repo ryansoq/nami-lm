@@ -53,7 +53,7 @@ class CoolDown(unittest.TestCase):
 
 
 class CoolDownOrder(unittest.TestCase):
-    """run(): train.py → cool-down → eval.py, in that order."""
+    """run(): train() → cool-down → eval.py, in that order."""
 
     def test_cooldown_between_train_and_eval(self):
         calls = []
@@ -61,9 +61,9 @@ class CoolDownOrder(unittest.TestCase):
         class Stop(Exception):
             pass
 
-        def fake_sh(cmd, log, env, timeout=None):
-            calls.append(cmd[2])
-            return 0
+        def fake_train(a, log, env, log_path, result):
+            calls.append("train")
+            return None
 
         def fake_run(cmd, **kw):
             calls.append(cmd[2])
@@ -78,13 +78,13 @@ class CoolDownOrder(unittest.TestCase):
             corpus = Path(d) / "c.jsonl"
             corpus.write_text("{}\n", encoding="utf-8")
             result = {}
-            with mock.patch.object(nightly, "sh", fake_sh), \
+            with mock.patch.object(nightly, "train", fake_train), \
                     mock.patch.object(nightly, "CORPUS", corpus), \
                     mock.patch.object(nightly, "cooldown", fake_cooldown), \
                     mock.patch.object(subprocess, "run", fake_run):
                 with self.assertRaises(Stop):
                     nightly.run(a, result, {}, Path(d) / "n.log", 0)
-        self.assertEqual(calls, ["train.py", ("cooldown", 5.0), "eval.py"])
+        self.assertEqual(calls, ["train", ("cooldown", 5.0), "eval.py"])
         self.assertEqual(result["cooldown_min"], 5.0)
 
     def test_cli_flag(self):
