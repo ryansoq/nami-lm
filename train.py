@@ -635,6 +635,8 @@ def train(epochs: int = 200, lr: float = 0.002,
     d_model, d_ff, num_heads, num_layers = 128, 256, 8, 4
     d_model = int(os.environ.get("NAMI_D_MODEL", d_model))
     num_heads = int(os.environ.get("NAMI_HEADS", num_heads))
+    d_ff = int(os.environ.get("NAMI_D_FF", d_ff))
+    num_layers = int(os.environ.get("NAMI_LAYERS", num_layers))
     assert d_model % num_heads == 0, (d_model, num_heads)  # HYP88 REVERT — d112 on CLEAN corpus still strict 41 < d96 42. 3rd confirmation (HYP55/72/73/88): scaling params hurts on this data-starved 113KB corpus regardless of cleanliness. d96 is the right size; capacity settled. Deployed = HYP87 d96 v0.5.1.0-weekly.
     model = GPTMini(
         vocab_size=tokenizer.vocab_size,
