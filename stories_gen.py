@@ -674,14 +674,14 @@ def _shingles(t, k=5):
     return {t[i:i + k] for i in range(max(len(t) - k + 1, 1))}
 
 
-def near_dup_rate(texts, threshold=0.8, k=5, num_perm=32, bands=8, seed=0, max_cmp=8):
+def near_dup_rate(texts, threshold=0.8, k=5, num_perm=32, bands=8, seed=0, max_cmp=8, flags=False):
     """Fraction of texts that have another text with char-k-gram Jaccard >=
     threshold. MinHash-LSH (bands x rows) proposes candidates, exact Jaccard
     confirms; each text is compared with at most max_cmp bucket mates, so the
     rate is a lower bound when buckets are huge."""
     n = len(texts)
     if n < 2:
-        return 0.0
+        return [False] * n if flags else 0.0
     P = (1 << 61) - 1
     rs = np.random.RandomState(seed)
     a = rs.randint(1, 1 << 31, size=num_perm, dtype=np.int64).astype(np.uint64)
@@ -734,7 +734,7 @@ def near_dup_rate(texts, threshold=0.8, k=5, num_perm=32, bands=8, seed=0, max_c
                     if len(si & sj) / len(si | sj) >= threshold:
                         flagged[i] = flagged[j] = True
                         break
-    return float(flagged.mean())
+    return flagged.tolist() if flags else float(flagged.mean())
 
 
 def report(name, rows):
