@@ -37,6 +37,7 @@ import json
 import os
 import re
 import sys
+from typing import Any, cast
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -367,7 +368,7 @@ def score_choice(model_dir: Path, full: bool = False, quiet: bool = False,
     web_chat.MODEL_DIR = Path(model_dir)
     web_chat._MODEL = web_chat._TOK = None
     web_chat._load_model()
-    model, tok = web_chat._MODEL, web_chat._TOK
+    model, tok = web_chat._MODEL, cast(Any, web_chat._TOK)  # set by _load_model()
     eos = tok.token2id["∎"]
     items = choice_items(full)
     gold = {q: a for q, a, _, _ in items}
@@ -467,7 +468,7 @@ def score_assistant(model_dir: Path, quiet: bool = False, gen: bool = True) -> d
     web_chat.MODEL_DIR = Path(model_dir)
     web_chat._MODEL = web_chat._TOK = None
     web_chat._load_model()
-    model, tok = web_chat._MODEL, web_chat._TOK
+    model, tok = web_chat._MODEL, cast(Any, web_chat._TOK)  # set by _load_model()
     eos = tok.token2id["∎"]
     cache = {}
 
@@ -507,7 +508,7 @@ def score_assistant(model_dir: Path, quiet: bool = False, gen: bool = True) -> d
 
 
 def main():
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")  # pyright: ignore[reportAttributeAccessIssue]
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     d = Path(args[0]) if args else (
         HERE / "runs" / "best" if (HERE / "runs" / "best" / "model_weights.json").exists() else HERE)

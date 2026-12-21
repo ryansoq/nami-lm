@@ -341,7 +341,7 @@ def t_ocean(rng):
         a, fact = pick_kv(rng, SEA_ANIMALS)
         return f"你知道{a}嗎？知道，{a}{fact}。"
     if form == 6:
-        return f"為什麼會有潮汐？因為月亮在拉著海水。"
+        return "為什麼會有潮汐？因為月亮在拉著海水。"
     return f"雲是從哪裡來的？{pick(rng, ['海水被太陽曬成水蒸氣，水蒸氣變成了雲', '水蒸氣在天上冷下來，變成很多小水滴'])}。"
 
 
@@ -398,7 +398,7 @@ def main():
     ap.add_argument("--out", default=str(HERE / "data" / "gen_sentences.txt"))
     ap.add_argument("--samples", type=int, default=20)
     a = ap.parse_args()
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")  # pyright: ignore[reportAttributeAccessIssue]
     banned = exam_questions()
     lines, rejected = generate(a.n, a.seed, banned)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)

@@ -1,0 +1,20 @@
+{
+  "include": ["."],
+  "exclude": [".venv", ".deps", "runs", "data", "logs", "**/__pycache__", "**/.*"],
+  "extraPaths": [".deps/numpy-grad"],
+  "pythonVersion": "3.10",
+  "typeCheckingMode": "basic",
+  "executionEnvironments": [
+    {
+      "root": "tests",
+      "extraPaths": [".", ".deps/numpy-grad"],
+      "reportArgumentType": "none",
+      "reportOptionalMemberAccess": "none",
+      "reportOperatorIssue": "none"
+    },
+    {
+      "root": ".",
+      "extraPaths": [".deps/numpy-grad"]
+    }
+  ]
+}

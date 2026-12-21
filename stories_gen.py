@@ -25,6 +25,7 @@ import random
 import re
 import sys
 from pathlib import Path
+from typing import AbstractSet, Any
 
 import numpy as np
 
@@ -66,7 +67,7 @@ class Char:
         self.a0n = a0[2:] if a0.startswith("一") and len(a0) > 2 and a0[1] in "隻條匹" else a0
 
 
-def animal_char(rng, species):
+def animal_char(rng, species: str):
     d = SPECIES.get(species, dict(kind="land", abil=set(), nicks=[], mw="隻"))
     r = rng.random()
     if d["nicks"] and r < 0.45:
@@ -560,7 +561,7 @@ def oov_chars(text, vocab):
         {c for c in text if c.isascii() and not c.isalnum() and c not in vocab})
 
 
-def generate(kind, n, seed, vocab=None, banned=frozenset(), skeleton_cap=1):
+def generate(kind, n, seed, vocab=None, banned: AbstractSet[str] = frozenset(), skeleton_cap=1):
     """n unique rows of kind 'stories' or 'everyday' (seeds first). Returns
     (rows, stats) with stats counting OOV / banned / length rejects."""
     rng = random.Random(f"{kind}-{seed}")
@@ -569,7 +570,7 @@ def generate(kind, n, seed, vocab=None, banned=frozenset(), skeleton_cap=1):
     funcs = [f for f, w in schemas for _ in range(w)]
     seeds = stories_seed.STORIES if kind == "stories" else stories_seed.EVERYDAY + E.TIME_FACTS
     rows, seen = [], set()
-    stats = dict(oov_lines=0, oov_chars={}, banned=0, length=0, tries=0, dup=0, skeleton=0)
+    stats: dict[str, Any] = dict(oov_lines=0, oov_chars={}, banned=0, length=0, tries=0, dup=0, skeleton=0)
     skel = {}
 
     def offer(text, src):
@@ -674,7 +675,8 @@ def _shingles(t, k=5):
     return {t[i:i + k] for i in range(max(len(t) - k + 1, 1))}
 
 
-def near_dup_rate(texts, threshold=0.8, k=5, num_perm=32, bands=8, seed=0, max_cmp=8, flags=False):
+def near_dup_rate(texts, threshold=0.8, k=5, num_perm=32, bands=8, seed=0, max_cmp=8,
+                  flags=False) -> Any:  # float, or list[bool] with flags=True
     """Fraction of texts that have another text with char-k-gram Jaccard >=
     threshold. MinHash-LSH (bands x rows) proposes candidates, exact Jaccard
     confirms; each text is compared with at most max_cmp bucket mates, so the
@@ -737,7 +739,7 @@ def near_dup_rate(texts, threshold=0.8, k=5, num_perm=32, bands=8, seed=0, max_c
     return flagged.tolist() if flags else float(flagged.mean())
 
 
-def report(name, rows):
+def report(name, rows) -> dict[str, Any]:
     texts = [r["text"] for r in rows]
     chars = sum(map(len, texts))
     return dict(name=name, rows=len(texts), chars=chars, avg_len=round(chars / max(len(texts), 1), 1),
@@ -774,7 +776,7 @@ def main():
     ap.add_argument("--skeleton-cap-everyday", type=int, default=10,
                     help="everyday: same, higher because a sentence has fewer slots")
     a = ap.parse_args()
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")  # pyright: ignore[reportAttributeAccessIssue]
     vocab = load_vocab(a.vocab)
     if vocab is None:
         print(f"warning: vocab {a.vocab} missing, no OOV filter")

@@ -25,6 +25,7 @@ import random
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 import stories_gen as SG
 import world_lexicon as W
@@ -851,9 +852,9 @@ def qa_texts(rows):
     return [f"{r['q'].rstrip('?？')}？{r['a']}" for r in rows]
 
 
-def report(name, texts, near_dup=True):
+def report(name, texts, near_dup=True) -> dict[str, Any]:
     chars = sum(map(len, texts))
-    rep = dict(name=name, rows=len(texts), chars=chars, avg_len=round(chars / max(len(texts), 1), 1))
+    rep: dict[str, Any] = dict(name=name, rows=len(texts), chars=chars, avg_len=round(chars / max(len(texts), 1), 1))
     for k in (2, 3, 4):
         rep[f"distinct_{k}"] = round(SG.distinct_ngram_ratio(texts, k), 4)
     if near_dup:
@@ -888,7 +889,7 @@ def main():
     ap.add_argument("--scan", default="", help="comma list of sizes: diversity report per kind only")
     ap.add_argument("--no-near-dup", action="store_true")
     a = ap.parse_args()
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")  # pyright: ignore[reportAttributeAccessIssue]
     vocab = SG.load_vocab(a.vocab)
     if vocab is None:
         print(f"warning: vocab {a.vocab} missing, no OOV filter")

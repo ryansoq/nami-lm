@@ -60,3 +60,18 @@ py-modules = [
 
 [tool.setuptools.package-data]
 "*" = ["data/*.jsonl", "tokenizer/*"]
+
+# Lint (2026-12-21): lenient on purpose -- real-bug rules only, no style or
+# formatting enforcement. `ruff check .` must stay green (CI runs it).
+[tool.ruff]
+target-version = "py310"
+extend-exclude = [".deps", "runs", "data", "logs"]
+
+[tool.ruff.lint]
+# E9: syntax/IO errors; F: pyflakes (undefined names, unused imports, ...);
+# B: bugbear (likely bugs).
+select = ["E9", "F", "B"]
+ignore = [
+    "B904",  # raise-without-from in except: traceback style, not a bug
+    "B905",  # zip() without strict=: style; behaviour change if added blindly
+]

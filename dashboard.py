@@ -65,7 +65,9 @@ def parse_log(path: Path) -> dict:
     return {"curve": [p[:3] for p in pts], "sec_per_epoch": spe}
 
 
-def _ts(s: str):
+def _ts(s: str | None):
+    if s is None:   # strptime(None) -> TypeError -> None below; same result
+        return None
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
         try:
             return datetime.strptime(s, fmt)
@@ -389,7 +391,7 @@ def render(data: dict) -> str:
 
 
 def main() -> int:
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")  # pyright: ignore[reportAttributeAccessIssue]
     ap = argparse.ArgumentParser(description="nami-lm training dashboard (HTML)")
     ap.add_argument("--root", default=str(HERE), help="checkout with runs/, logs/, experiments.jsonl")
     ap.add_argument("--out", default=str(DEFAULT_OUT))

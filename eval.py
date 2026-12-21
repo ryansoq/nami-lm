@@ -36,11 +36,6 @@ from pathlib import Path
 
 # Reuse train.py's loader so the model + tokenizer stay in sync.
 from train import (
-    GPTMini,
-    WordTokenizer,
-    BPETokenizer,
-    USE_BPE,
-    load_corpus,
     PERSONA_PROBES,
 )
 

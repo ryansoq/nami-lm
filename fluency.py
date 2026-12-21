@@ -339,7 +339,7 @@ def sample(model_dir: Path, prompts=PROMPTS, n_per_prompt: int = N_PER_PROMPT,
     from train import load_checkpoint
 
     model, tok = load_checkpoint(model_dir)  # LM-02: fingerprint-checked
-    eos = tok.token2id.get(EOS)
+    eos = getattr(tok, "token2id", {}).get(EOS)  # BPETokenizer has no token2id
     rng = np.random.RandomState(seed)
     out = []
     for p in prompts:
@@ -390,7 +390,7 @@ def check(lm_texts=None) -> list[str]:
 
 
 def main() -> int:
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")  # pyright: ignore[reportAttributeAccessIssue]
     ap = argparse.ArgumentParser(description="free-writing fluency score")
     ap.add_argument("dirs", nargs="*", help="checkpoint dirs (model_weights.json + tokenizer_vocab.json)")
     ap.add_argument("--sanity", action="store_true")

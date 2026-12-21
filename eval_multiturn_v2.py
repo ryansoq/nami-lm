@@ -27,11 +27,10 @@ human-readable output.
 Authors: Ryan & Nami ✨
 """
 
-import json
 import sys
 from pathlib import Path
 
-from train import GPTMini, WordTokenizer, BPETokenizer, USE_BPE, load_corpus
+import train  # noqa: F401  (import-time setup: numpy-grad path + dtype, as before)
 
 HERE = Path(__file__).parent
 WEIGHTS = HERE / "model_weights.json"

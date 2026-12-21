@@ -19,7 +19,7 @@ import re
 import sys
 from pathlib import Path
 
-import opencc
+import opencc  # pyright: ignore[reportMissingImports]  (optional dep)
 
 HERE = Path(__file__).parent
 
@@ -48,7 +48,7 @@ def clean_story(text: str, cc) -> list[str]:
 
 
 def main():
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")  # pyright: ignore[reportAttributeAccessIssue]
     ap = argparse.ArgumentParser()
     ap.add_argument("inputs", nargs="+")
     ap.add_argument("--out", required=True)

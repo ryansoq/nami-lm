@@ -1,6 +1,5 @@
 """Nightly GPU trainer (2026-12-19): compiler trainer, GPU lock, 95 C stop,
 fallback to train.py (numpy-grad)."""
-import io
 import os
 import sys
 import tempfile

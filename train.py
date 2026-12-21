@@ -57,7 +57,7 @@ from numpy_grad.nn import (
     Linear,
     Module,
     MultiHeadAttention,
-    RMSNorm,
+    RMSNorm,  # noqa: F401  (kept for HYP38/39 re-tries, see build comment)
     Sequential,
     SwiGLU,
     clip_grad_norm_,
@@ -87,14 +87,14 @@ def weighted_lm_loss(logits, targets, seq_w):
         w = w.to("cl")
     loss = (per_tok * w).mean()
     d = per_tok.data
-    host = np.asarray(d.to_host() if hasattr(d, "to_host") else d, dtype=np.float64)
+    host = np.asarray(d.to_host() if hasattr(d, "to_host") else d, dtype=np.float64)  # pyright: ignore[reportAttributeAccessIssue]
     return loss, float(host.mean())
 
 
 def _gpu_visible() -> bool:
     """True if pyopencl is installed and some OpenCL platform has a GPU."""
     try:
-        import pyopencl as cl
+        import pyopencl as cl  # pyright: ignore[reportMissingImports]  (optional dep)
         platforms = cl.get_platforms()
     except Exception:
         return False
@@ -355,6 +355,10 @@ class GPTMini(Module):
     """Tiny GPT-1: token+pos embedding, N pre-norm TransformerBlocks
     with SwiGLU FFN, GELU MLP head, Linear out-projection."""
 
+    # Set by load() from the checkpoint ("tokenizer" key, LM-02); None for
+    # fresh models and pre-LM-02 weights. Declared so type checks see it.
+    tokenizer_meta: dict | None = None
+
     def __init__(self, vocab_size, d_model=128, d_ff=384, num_heads=8,
                  num_layers=3, max_seq_len=128):
         self.vocab_size = vocab_size
@@ -533,7 +537,7 @@ class GPTMini(Module):
         for b, st in zip(m.blocks, state["blocks"]):
             # HYP21: tolerate bias=None (loaded as null in JSON)
             def _maybe_set(target, key):
-                v = st.get(key)
+                v = st.get(key)  # noqa: B023  (called in this iteration only)
                 if v is None or target is None:
                     return
                 target.data = _arr(v)

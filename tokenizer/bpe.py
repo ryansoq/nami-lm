@@ -34,7 +34,6 @@ Algorithm (decoding):
 from __future__ import annotations
 
 import json
-import re
 from collections import Counter
 from pathlib import Path
 
@@ -125,12 +124,10 @@ class BPE:
         while True:
             # Find best pair (lowest rank) present in ids
             best_rank = None
-            best_idx = -1
             for i in range(len(ids) - 1):
                 rank = self._merge_rank.get((ids[i], ids[i + 1]))
                 if rank is not None and (best_rank is None or rank < best_rank):
                     best_rank = rank
-                    best_idx = i
             if best_rank is None:
                 break
             # Find the merge result id

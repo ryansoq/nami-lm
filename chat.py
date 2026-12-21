@@ -86,9 +86,9 @@ def main() -> int:
     args = ap.parse_args()
     # Windows consoles default to cp950/cp1252: force UTF-8 everywhere (the
     # model code prints emoji to stderr, which would otherwise raise).
-    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
-    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")  # pyright: ignore[reportAttributeAccessIssue]
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue]
 
     interactive = args.prompt is None and (args.interactive or sys.stdin.isatty())
     if not interactive:

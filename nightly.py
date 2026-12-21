@@ -62,6 +62,7 @@ import sys
 import time
 import traceback
 from pathlib import Path
+from typing import Any, Callable
 
 HERE = Path(__file__).resolve().parent
 LOGS, RUNS = HERE / "logs", HERE / "runs"
@@ -83,7 +84,7 @@ def cooldown_default() -> float:
     return v if v >= 0 else COOLDOWN_MIN
 
 
-def last_temps(path: Path = None) -> str:
+def last_temps(path: Path | None = None) -> str:
     """Last row of temps.csv, or '' when there is none (never raises)."""
     path = TEMPS if path is None else path
     try:
@@ -133,14 +134,14 @@ COMPILER_EPOCHS = 65
 TEMP_COLS = ("cpu_pkg_c", "cpu_core_max_c", "gpu_core_c", "gpu_hot_c")
 
 
-def env_default(name: str, default, cast=str):
+def env_default(name: str, default, cast: Callable[[Any], Any] = str):
     try:
         return cast(os.environ.get(name, default))
     except ValueError:
         return default
 
 
-def hot(limit: float = TEMP_LIMIT, path: Path = None) -> str | None:
+def hot(limit: float = TEMP_LIMIT, path: Path | None = None) -> str | None:
     """'gpu_hot_c=95.0' if the last temps.csv row has a CPU/GPU column at or
     above limit, else None (also when there is no readable file)."""
     path = TEMPS if path is None else path
@@ -535,7 +536,7 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     a = parser().parse_args()
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")  # pyright: ignore[reportAttributeAccessIssue]
 
     if (HERE / "STOP").exists() and not a.ignore_stop:
         print("NIGHTLY PAUSED — STOP file present (delete it, or --ignore-stop)")

@@ -24,6 +24,7 @@ import re
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import Any
 
 NAMI_LM = Path(__file__).resolve().parent
 _CLAWD = Path(os.environ.get("NAMI_CLAWD", str(Path.home() / "clawd")))
@@ -51,8 +52,8 @@ def _model_dir() -> Path:
 MODEL_DIR = _model_dir()
 
 # Lazy-load model + tokenizer once at first request.
-_MODEL = None
-_TOK = None
+_MODEL: Any = None
+_TOK: Any = None
 
 
 def _load_model():

@@ -40,7 +40,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import opencc  # noqa: E402
+import opencc  # noqa: E402  # pyright: ignore[reportMissingImports]  (optional dep)
 
 import exam  # noqa: E402
 import exam2_items  # noqa: E402
@@ -112,7 +112,7 @@ def tw(cc, s: str) -> str:
 
 
 def main():
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")  # pyright: ignore[reportAttributeAccessIssue]
     ap = argparse.ArgumentParser()
     ap.add_argument("--qa", nargs="*", default=[])
     ap.add_argument("--out-qa")
