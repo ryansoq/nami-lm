@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+      NAMI_DEVICE: cpu          # never try OpenCL in CI
+      NUMPY_GRAD_SHA: 03debed   # pinned numpy-grad (same as nightly's compiler deps)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      - name: numpy-grad checkout (.deps/numpy-grad, as setup_windows.ps1)
+        run: |
+          git clone --quiet https://github.com/ryansoq/numpy-grad.git .deps/numpy-grad
+          git -C .deps/numpy-grad checkout --quiet "$NUMPY_GRAD_SHA"
+
+      - name: Install
+        run: python -m pip install numpy pytest ruff==0.17.8 pyright==1.1.414
+
+      - name: ruff
+        run: ruff check .
+
+      - name: pyright
+        run: pyright
+
+      # CPU suite. Checkpoint/data-dependent tests skip themselves (runs/best,
+      # runs/stage1, TinyStories slice are not in git). test_mail_reply and
+      # test_prompt_extract are scripts that run on the live checkpoint at
+      # import, so they are not collected here.
+      - name: tests
+        run: >
+          python -m pytest tests -q -p no:cacheprovider
+          --ignore=tests/test_mail_reply.py --ignore=tests/test_prompt_extract.py
