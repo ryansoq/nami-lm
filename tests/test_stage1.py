@@ -65,10 +65,13 @@ class Stage1Env(unittest.TestCase):
         self.assertEqual(nightly.cosine_for(None, False), 60)
         self.assertEqual(nightly.cosine_for(45, True), 45)
 
-    def test_cmd_sets_stage1(self):
+    def test_cmd_sets_size_not_stage1(self):
+        # 2026-12-23: the stage-1 dir comes from the NAMI_SIZE preset; a
+        # NAMI_STAGE1 / NAMI_NGC default here would override it.
         cmd = (ROOT / "nightly.cmd").read_text(encoding="utf-8")
-        self.assertIn("NAMI_STAGE1", cmd)
-        self.assertIn(r"runs\stage1", cmd)
+        self.assertIn("set NAMI_SIZE=5p5m", cmd)
+        for var in ("NAMI_STAGE1", "NAMI_NGC", "NAMI_TRAIN_EPOCHS"):
+            self.assertNotIn(f"set {var}=", cmd)
 
 
 class FrozenVocab(unittest.TestCase):

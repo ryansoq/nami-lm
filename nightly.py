@@ -3,7 +3,8 @@
 One unattended nami-lm experiment: rebuild corpus → train (time-budgeted) →
 eval → keep the checkpoint only if it beats the best so far.
 
-    python nightly.py                      # compiler GPU trainer, 65 epochs
+    python nightly.py                      # 5.5 M, compiler GPU trainer, QA 30 ep / cosine 15
+    python nightly.py --size 1p3m          # the 1.3 M recipe (QA 65 / cosine 30) until 12-23
     python nightly.py --trainer numpy      # train.py, 20-min budget
     python nightly.py --budget-min 5       # smoke test
     python nightly.py --label hyp93-xyz    # tag the run in runs/history.jsonl
@@ -18,7 +19,13 @@ Prints one summary line at the end, e.g.
 
 Two-stage (2026-12-17): with $NAMI_STAGE1 (nightly.cmd sets runs\\stage1) or
 --stage1 DIR, training starts from that kids stage-1 checkpoint with its frozen
-vocab, lr 0.001 and a 30-epoch cosine; see stage1_env().
+vocab, lr 0.001 and the --size preset's cosine; see stage1_env().
+
+Model size (2026-12-23, item 38): --size 5p5m (default, $NAMI_SIZE) trains the
+5.5 M model (d320/ff640/L4) from D:/nami-lm-5p5m/stage1 with the patched
+compiler checkout D:/nami-lm-5p5m/ngc for QA 30 epochs / cosine 15; --size
+1p3m is the earlier 1.3 M recipe (runs/stage1, D:/ngc-train, 65 / 30). The
+model dims always come from the stage-1 checkpoint; see SIZES / apply_size().
 
 Decision rule (2026-12-16, replaces the stable-first / exam-v1 rules): see
 decide(). Both checkpoints (new and runs/best) take exam v1 (exam.py) and exam
@@ -41,8 +48,8 @@ that never finished. train.py runs with faulthandler so a native crash still
 leaves a stack in the log.
 
 GPU trainer (2026-12-19): --trainer compiler (default) trains with the
-numpy-grad-compiler GPU step from the pinned checkout --ngc (D:/ngc-train) for
---epochs 65; on any failure to start or error it falls back to train.py. Both
+numpy-grad-compiler GPU step from the pinned checkout --ngc (per --size) for
+--epochs (per --size); on any failure to start or error it falls back to train.py. Both
 hold D:/gpu-train.lock, share a --gpu-max-min 20 cap and stop at 95 C; see
 train(). The summary line says which trainer ran ("trainer compiler 98s").
 
@@ -115,7 +122,7 @@ def cooldown(minutes: float, log, sleep=time.sleep, temps=last_temps) -> float:
 
 # GPU trainer (2026-12-19, Ryan OK). The nightly trains with the
 # numpy-grad-compiler GPU step (numpy_grad_compiler.nami_train, a drop-in for
-# train.py --auto) from a pinned checkout ($NAMI_NGC, default D:/ngc-train at
+# train.py --auto) from a pinned checkout ($NAMI_NGC, else per --size; 1.3 M: D:/ngc-train at
 # compiler main 6157dd2, with numpy-grad 03debed in .deps/). Same corpus, init,
 # np.random order and lr schedule as train.py; the v1b A/B (same 22,204 steps)
 # took 90.7 s vs 1020.5 s with equal scores. It trains a fixed epoch count
@@ -126,7 +133,7 @@ def cooldown(minutes: float, log, sleep=time.sleep, temps=last_temps) -> float:
 # (numpy-grad) runs instead in the GPU time left; a thermal stop ends the
 # night with a FAIL line instead (no second GPU run on a hot machine).
 TRAINERS = ("compiler", "numpy")
-NGC_DIR = Path(os.environ.get("NAMI_NGC", "D:/ngc-train"))
+NGC_DIR = Path("D:/ngc-train")   # the 1.3 M recipe's checkout; $NAMI_NGC overrides (parser)
 GPU_LOCK = Path(os.environ.get("NAMI_GPU_LOCK", "D:/gpu-train.lock"))
 GPU_MAX_MIN = 20.0       # GPU minutes per nightly, lock to lock
 TEMP_LIMIT = 95.0        # C, CPU or GPU
@@ -135,8 +142,11 @@ TEMP_COLS = ("cpu_pkg_c", "cpu_core_max_c", "gpu_core_c", "gpu_hot_c")
 
 
 def env_default(name: str, default, cast: Callable[[Any], Any] = str):
+    v = os.environ.get(name)
+    if v is None:
+        return default
     try:
-        return cast(os.environ.get(name, default))
+        return cast(v)
     except ValueError:
         return default
 
@@ -261,11 +271,97 @@ def compiler_env(env: dict, ngc: Path) -> dict:
     return out
 
 
-def compiler_problem(ngc: Path) -> str | None:
-    """Why the compiler trainer cannot even start, or None."""
-    if not (ngc / "numpy_grad_compiler" / "nami_train.py").is_file():
-        return f"no {ngc / 'numpy_grad_compiler' / 'nami_train.py'}"
+def compiler_problem(ngc: Path, cfg: dict | None = None) -> str | None:
+    """Why the compiler trainer cannot even start, or None. With a model cfg
+    that is not nami_train's built-in d_ff 256 / 4 layers, the checkout must
+    read NAMI_D_FF / NAMI_LAYERS (stock nami_train hard-codes them and would
+    stop on the stage-1 shape mismatch)."""
+    src = ngc / "numpy_grad_compiler" / "nami_train.py"
+    if not src.is_file():
+        return f"no {src}"
+    if cfg and (cfg.get("d_ff", 256) != 256 or cfg.get("num_layers", 4) != 4):
+        text = src.read_text(encoding="utf-8", errors="replace")
+        missing = [v for v in ("NAMI_D_FF", "NAMI_LAYERS") if v not in text]
+        if missing:
+            return (f"{src} does not read {'/'.join(missing)} "
+                    f"(model d_ff {cfg.get('d_ff')} layers {cfg.get('num_layers')})")
     return None
+
+
+# Model size (2026-12-23, item 38, Ryan OK): the nightly trains the 5.5 M "big
+# brain" (d320 / ff640 / 8 heads / 4 layers) from its own kids stage-1 for QA
+# 30 epochs / cosine 15. The 12-23 A/B on the merged corpus (paraphrase data,
+# a9be0d4), seeds 42-44: v1 114.3, v2 177.0, fluency 68.2 vs the 1.3 M QA65
+# recipe's 110.0 / 150.3 / 71.1 (see the reviews nami-lm-paraphrase-2026-12-23
+# and nami-lm-qa30-latest-2026-12-23). The 5.5 M recipe needs a compiler
+# checkout that reads NAMI_D_FF / NAMI_LAYERS, so it has its own pinned copy.
+# Both inputs live in D:/nami-lm-5p5m (README.txt there). The keep rule and
+# runs/best are the same for every size. Back to the 1.3 M recipe:
+# --size 1p3m, or NAMI_SIZE=1p3m. An explicit --stage1 / --ngc / --epochs /
+# --cosine-epochs (or NAMI_STAGE1 / NAMI_NGC / NAMI_TRAIN_EPOCHS) still wins
+# over the preset. The model dims always come from the stage-1 checkpoint.
+SIZES = {
+    "5p5m": {"stage1": "D:/nami-lm-5p5m/stage1", "ngc": "D:/nami-lm-5p5m/ngc",
+             "epochs": 30, "cosine": 15},
+    "1p3m": {"stage1": "runs/stage1", "ngc": str(NGC_DIR),
+             "epochs": COMPILER_EPOCHS, "cosine": 30},
+}
+DEFAULT_SIZE = "5p5m"
+CFG_ENV = (("d_model", "NAMI_D_MODEL"), ("d_ff", "NAMI_D_FF"), ("num_heads", "NAMI_HEADS"),
+           ("num_layers", "NAMI_LAYERS"), ("max_seq_len", "NAMI_MAX_SEQ_LEN"))
+
+
+def apply_size(a) -> None:
+    """Fill a.stage1 / a.ngc / a.epochs / a.cosine_epochs left unset (None)
+    from the a.size preset."""
+    p = SIZES[a.size]
+    if a.stage1 is None:
+        a.stage1 = p["stage1"]
+    if a.ngc is None:
+        a.ngc = Path(p["ngc"])
+    if a.epochs is None:
+        a.epochs = p["epochs"]
+    if a.cosine_epochs is None and str(a.stage1).lower() != "none":
+        a.cosine_epochs = p["cosine"]
+
+
+def checkpoint_config(weights: Path) -> dict | None:
+    """The "config" dict at the head of a model_weights.json (train.py writes
+    it first), read without parsing the whole file. None if not found."""
+    try:
+        with open(weights, "rb") as f:
+            head = f.read(4096).decode("utf-8", "replace")
+    except OSError:
+        return None
+    m = re.search(r'"config"\s*:\s*(\{[^{}]*\})', head)
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(1))
+    except ValueError:
+        return None
+
+
+def model_env(cfg: dict) -> dict:
+    """NAMI_D_MODEL / D_FF / HEADS / LAYERS / MAX_SEQ_LEN for a model config, so
+    train.py and nami_train build the stage-1 checkpoint's shape."""
+    return {var: str(cfg[k]) for k, var in CFG_ENV if k in cfg}
+
+
+def stage1_model_env(stage1: Path, env: dict) -> tuple[dict, dict]:
+    """(env, cfg): env with the stage-1 checkpoint's model dims, so the run
+    builds its shape (5.5 M or 1.3 M) whatever NAMI_D_* the caller had set.
+    Raises ValueError when the checkpoint has no readable config."""
+    cfg = checkpoint_config(Path(stage1) / "model_weights.json")
+    if not cfg:
+        raise ValueError(f'no "config" at the head of {Path(stage1) / "model_weights.json"}')
+    return dict(env, **model_env(cfg)), cfg
+
+
+def model_tag(cfg: dict | None) -> str:
+    if not cfg:
+        return "?"
+    return f"d{cfg.get('d_model')}/ff{cfg.get('d_ff')}/L{cfg.get('num_layers')}"
 
 
 def train(a, log, env, log_path, result, run_cmd=run_guarded) -> str | None:
@@ -299,7 +395,7 @@ def train(a, log, env, log_path, result, run_cmd=run_guarded) -> str | None:
         t_start = time.time()
         reason = None
         if a.trainer == "compiler":
-            reason = compiler_problem(a.ngc)
+            reason = compiler_problem(a.ngc, getattr(a, "model_cfg", None))
             if reason is None:
                 m = mark("compiler")
                 rc, why = run_cmd(compiler_cmd(py, a.ngc, a.epochs), log,
@@ -496,12 +592,18 @@ def parser() -> argparse.ArgumentParser:
     # in well under 10 minutes and spends the rest at the lr floor, which
     # costs nothing but also gains little. The GPU's real win is that a
     # cosine sweep (60/120/240) now fits in one night: pass --cosine-epochs.
+    ap.add_argument("--size", choices=tuple(SIZES),
+                    default=os.environ.get("NAMI_SIZE") or DEFAULT_SIZE,
+                    help="recipe preset for --stage1 / --ngc / --epochs / --cosine-epochs "
+                         "when those are not given: 5p5m = 5.5 M QA30/cos15, 1p3m = "
+                         "1.3 M QA65/cos30 (default $NAMI_SIZE or %s)" % DEFAULT_SIZE)
     ap.add_argument("--cosine-epochs", type=int, default=None,
-                    help="LR cosine length in epochs (default 60, or 30 when "
-                         "fine-tuning from --stage1); 0 = train.py's budget formula")
+                    help="LR cosine length in epochs (default: the --size preset's when "
+                         "fine-tuning from a stage-1, else 60); 0 = train.py's budget formula")
     ap.add_argument("--stage1", default=os.environ.get("NAMI_STAGE1") or None,
                     help="fine-tune from this stage-1 dir (model_weights.json + "
-                         "tokenizer_vocab.json); default $NAMI_STAGE1; 'none' = from scratch")
+                         "tokenizer_vocab.json); default $NAMI_STAGE1, else the --size "
+                         "preset's; 'none' = from scratch")
     ap.add_argument("--label", default="nightly")
     ap.add_argument("--seed", type=int, default=None, help="NAMI_SEED override")
     ap.add_argument("--threads", default="3",
@@ -518,11 +620,13 @@ def parser() -> argparse.ArgumentParser:
                          "back to numpy on failure; numpy = train.py "
                          "(default $NAMI_TRAINER or compiler)")
     ap.add_argument("--epochs", type=int,
-                    default=env_default("NAMI_TRAIN_EPOCHS", COMPILER_EPOCHS, int),
-                    help="compiler trainer: epochs to train (default $NAMI_TRAIN_EPOCHS "
-                         "or %d, what the 20-min numpy-grad nightly reaches)" % COMPILER_EPOCHS)
-    ap.add_argument("--ngc", type=Path, default=NGC_DIR,
-                    help="pinned numpy-grad-compiler checkout (default $NAMI_NGC or %s)" % NGC_DIR)
+                    default=env_default("NAMI_TRAIN_EPOCHS", None, int),
+                    help="compiler trainer: epochs to train (default $NAMI_TRAIN_EPOCHS, "
+                         "else the --size preset's: 30 for 5p5m, %d for 1p3m)" % COMPILER_EPOCHS)
+    ap.add_argument("--ngc", type=Path,
+                    default=Path(os.environ["NAMI_NGC"]) if os.environ.get("NAMI_NGC") else None,
+                    help="pinned numpy-grad-compiler checkout (default $NAMI_NGC, else the "
+                         "--size preset's: D:/nami-lm-5p5m/ngc for 5p5m, %s for 1p3m)" % NGC_DIR)
     ap.add_argument("--gpu-max-min", type=float, default=GPU_MAX_MIN,
                     help="GPU minutes per night, all training attempts together "
                          "(default %g); numpy training is capped to fit" % GPU_MAX_MIN)
@@ -536,6 +640,7 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     a = parser().parse_args()
+    apply_size(a)
     sys.stdout.reconfigure(encoding="utf-8")  # pyright: ignore[reportAttributeAccessIssue]
 
     if (HERE / "STOP").exists() and not a.ignore_stop:
@@ -552,13 +657,13 @@ def main() -> int:
                NAMI_TIME_BUDGET_MIN=str(a.budget_min),
                OMP_NUM_THREADS=a.threads, OPENBLAS_NUM_THREADS=a.threads,
                MKL_NUM_THREADS=a.threads)
-    stage1 = None
+    stage1, a.model_cfg = None, None
     if a.stage1 and a.stage1.lower() != "none":
         stage1 = Path(a.stage1)
         stage1 = stage1 if stage1.is_absolute() else HERE / stage1
         try:
-            env = stage1_env(stage1, env)
-        except FileNotFoundError as e:
+            env, a.model_cfg = stage1_model_env(stage1, stage1_env(stage1, env))
+        except (FileNotFoundError, ValueError) as e:
             print(f"NIGHTLY FAIL {e}")
             return 1
     a.stage1_dir = stage1
@@ -574,7 +679,9 @@ def main() -> int:
               "seed": int(env.get("NAMI_SEED", "42")),
               "cosine_epochs": a.cosine_epochs,
               "dtype": env.get("NAMI_DTYPE", "float32"),
-              "trainer_requested": a.trainer}
+              "trainer_requested": a.trainer,
+              "size": a.size, "model": model_tag(a.model_cfg),
+              "ngc": str(a.ngc)}
     if stage1 is not None:
         result["stage1"] = str(stage1.relative_to(HERE) if stage1.is_relative_to(HERE) else stage1)
         result["stage1_md5"] = hashlib.md5(
@@ -582,8 +689,10 @@ def main() -> int:
         result["lr"] = env["NAMI_LR"]
 
     print(f"NIGHTLY {result['ts']} START [{a.label}] pid {os.getpid()} "
-          f"budget {a.budget_min:g}m threads {a.threads} trainer {a.trainer}"
-          f"{f' ep {a.epochs}' if a.trainer == 'compiler' else ''} log {result['log']}",
+          f"budget {a.budget_min:g}m threads {a.threads} size {a.size} "
+          f"model {result['model']} trainer {a.trainer}"
+          f"{f' ep {a.epochs}' if a.trainer == 'compiler' else ''} "
+          f"cos {a.cosine_epochs} log {result['log']}",
           flush=True)
     CURRENT.write_text(json.dumps({**result, "pid": os.getpid()},
                                   ensure_ascii=False), encoding="utf-8")
@@ -747,7 +856,7 @@ def run(a, result, env, log_path, t0) -> int:
           f"ep {result['epochs']} {result['minutes']:.0f}m "
           f"trainer {result.get('trainer', '?')} {result.get('train_s', '?')}s "
           f"{('(' + result['fallback'][:80] + ') ') if result.get('fallback') else ''}"
-          f"[{a.label}] {result.get('note', '')}".rstrip())
+          f"size {a.size} [{a.label}] {result.get('note', '')}".rstrip())
     return 0
 
 

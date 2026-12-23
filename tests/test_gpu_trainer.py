@@ -17,20 +17,33 @@ HDR = "time,cpu_pkg_c,cpu_core_max_c,cpu_w,cpu_load,gpu_core_c,gpu_hot_c,gpu_w,g
 
 
 class Defaults(unittest.TestCase):
-    def test_compiler_is_default_with_65_epochs(self):
-        with mock.patch.dict(os.environ, {}, clear=False):
-            for k in ("NAMI_TRAINER", "NAMI_TRAIN_EPOCHS"):
-                os.environ.pop(k, None)
-            a = nightly.parser().parse_args([])
+    def parse(self, argv=(), env=None):
+        with mock.patch.dict(os.environ, env or {}, clear=False):
+            for k in ("NAMI_TRAINER", "NAMI_TRAIN_EPOCHS", "NAMI_SIZE", "NAMI_NGC", "NAMI_STAGE1"):
+                if k not in (env or {}):
+                    os.environ.pop(k, None)
+            a = nightly.parser().parse_args(list(argv))
+        nightly.apply_size(a)
+        return a
+
+    def test_compiler_is_default_with_5p5m_qa30(self):
+        a = self.parse()
         self.assertEqual(a.trainer, "compiler")
-        self.assertEqual(a.epochs, 65)
+        self.assertEqual((a.size, a.epochs, a.cosine_epochs), ("5p5m", 30, 15))
         self.assertEqual(a.gpu_max_min, 20.0)
         self.assertEqual(a.budget_min, 20)
 
+    def test_1p3m_is_the_old_65_epoch_recipe(self):
+        a = self.parse(["--size", "1p3m"])
+        self.assertEqual((a.epochs, a.cosine_epochs, a.ngc, a.stage1),
+                         (65, 30, Path("D:/ngc-train"), "runs/stage1"))
+        self.assertEqual(self.parse(env={"NAMI_SIZE": "1p3m"}).epochs, 65)
+
     def test_env_overrides(self):
-        with mock.patch.dict(os.environ, {"NAMI_TRAINER": "numpy", "NAMI_TRAIN_EPOCHS": "30"}):
-            a = nightly.parser().parse_args([])
+        a = self.parse(env={"NAMI_TRAINER": "numpy", "NAMI_TRAIN_EPOCHS": "30"})
         self.assertEqual((a.trainer, a.epochs), ("numpy", 30))
+        a = self.parse(["--size", "1p3m"], env={"NAMI_TRAIN_EPOCHS": "40"})
+        self.assertEqual(a.epochs, 40)
 
     def test_compiler_env_points_at_pinned_checkout(self):
         with tempfile.TemporaryDirectory() as d:
