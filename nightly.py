@@ -33,7 +33,9 @@ v2 (exam.py --v2) in the same run. KEEP needs no veto (v1 within 11 of the best
 and of the highest v1 ever kept, held-out within 2, v2 within 15, stable /
 strict at most 1 below runs/floor.json) and a win: v1 above the best, or v2 at
 least 15 above it. Fluency (fluency.py: free writing, 0-100) is measured for
-both checkpoints and reported, but no rule uses it yet. The repo-root model_weights.json is always left holding runs/best/ so
+both checkpoints; since 2026-12-25 (item 42) it vetoes a run below
+min(best fluency, 72) - 3 (--fluency-cap / --fluency-margin, off with
+--no-fluency-veto or $NAMI_FLUENCY_VETO=0). The repo-root model_weights.json is always left holding runs/best/ so
 web_chat / chat.py / eval.py keep serving the best model.
 
 Honors the STOP file (program.md §5.4): exits 0 with "PAUSED" while it exists,
@@ -540,8 +542,36 @@ def filter_to_vocab(corpus: Path, vocab: list) -> tuple[int, int, list]:
 # first run). stable/strict/bpb (key()) are no longer a way to win.
 V1_SLACK, HOLDOUT_SLACK, V2_SLACK, V2_GAIN = 11, 2, 15, 15
 
+# Fluency veto (2026-12-25, item 42): the 12/25 KEEP promoted fluency 59.9 over
+# a best of 76.9 because no rule looked at fluency. A run is vetoed when
+#   fluency < min(best fluency, FLUENCY_CAP) - FLUENCY_MARGIN
+# The cap keeps one very fluent best from vetoing every run after it; the
+# margin is noise slack. Best fluency is this run's measurement of runs/best
+# (fluency_best), else what runs/best/result.json recorded; with no best (or
+# no new) fluency the veto is skipped. fluency_margin=None turns it off.
+FLUENCY_MARGIN, FLUENCY_CAP = 3.0, 72.0
 
-def decide(result: dict, prev: dict | None, floor: dict) -> bool:
+
+def fluency_veto(result: dict, prev: dict | None, margin: float | None = FLUENCY_MARGIN,
+                 cap: float = FLUENCY_CAP) -> str | None:
+    """'fluency X < Y' when the fluency veto fires, else None."""
+    if margin is None:
+        return None
+    new = result.get("fluency_new")
+    best = result.get("fluency_best")
+    if best is None:
+        best = (prev or {}).get("fluency_new")
+    if not isinstance(new, (int, float)) or not isinstance(best, (int, float)):
+        return None
+    limit = round(min(best, cap) - margin, 1)
+    if new < limit:
+        return f"fluency {new:g} < {limit:g}"
+    return None
+
+
+def decide(result: dict, prev: dict | None, floor: dict,
+           fluency_margin: float | None = FLUENCY_MARGIN,
+           fluency_cap: float = FLUENCY_CAP) -> bool:
     """KEEP or not; sets result["floor"] and result["keep_rule"]."""
     f_stable = max(floor.get("stable_total", -1), (prev or {}).get("stable_total", -1))
     f_strict = max(floor.get("strict_total", -1), (prev or {}).get("strict_total", -1))
@@ -567,6 +597,9 @@ def decide(result: dict, prev: dict | None, floor: dict) -> bool:
         vetoes.append(f"stable {result.get('stable_total')} < {f_stable}-1")
     if result.get("strict_total", -1) < f_strict - 1:
         vetoes.append(f"strict {result.get('strict_total')} < {f_strict}-1")
+    fv = fluency_veto(result, prev, fluency_margin, fluency_cap)
+    if fv:
+        vetoes.append(fv)
     if vetoes:
         result["keep_rule"] = "vetoed: " + ", ".join(vetoes)
         return False
@@ -632,6 +665,17 @@ def parser() -> argparse.ArgumentParser:
                          "(default %g); numpy training is capped to fit" % GPU_MAX_MIN)
     ap.add_argument("--lock-wait-min", type=float, default=60.0,
                     help="wait at most this long for %s (default 60)" % GPU_LOCK)
+    ap.add_argument("--fluency-margin", type=float,
+                    default=env_default("NAMI_FLUENCY_MARGIN", FLUENCY_MARGIN, float),
+                    help="fluency veto: REVERT below min(best fluency, --fluency-cap) "
+                         "minus this (default $NAMI_FLUENCY_MARGIN or %g)" % FLUENCY_MARGIN)
+    ap.add_argument("--fluency-cap", type=float,
+                    default=env_default("NAMI_FLUENCY_CAP", FLUENCY_CAP, float),
+                    help="fluency veto: cap on the best fluency it is measured from "
+                         "(default $NAMI_FLUENCY_CAP or %g)" % FLUENCY_CAP)
+    ap.add_argument("--no-fluency-veto", action="store_true",
+                    default=os.environ.get("NAMI_FLUENCY_VETO", "1").strip() in ("0", "off", "no", "false"),
+                    help="turn the fluency veto off (also $NAMI_FLUENCY_VETO=0)")
     ap.add_argument("--ignore-stop", action="store_true")
     ap.add_argument("--save-run", default=None,
                     help="also copy this run's checkpoint to runs/<name>/, KEEP or not")
@@ -762,7 +806,7 @@ def run(a, result, env, log_path, t0) -> int:
                 result[f"exam2_{tag}_kind"] = e2["by_kind"]
 
         # Fluency (fluency.py, 2026-12-16): free-writing score 0-100 on CPU.
-        # Reported only; it is not part of the keep rule.
+        # Part of the keep rule since 2026-12-25: see fluency_veto().
         for tag, d in (("new", HERE), ("best", BEST)):
             if not (d / "model_weights.json").exists():
                 continue
@@ -803,7 +847,8 @@ def run(a, result, env, log_path, t0) -> int:
     if (BEST / "result.json").exists():
         prev = json.loads((BEST / "result.json").read_text(encoding="utf-8"))
     floor = json.loads(FLOOR.read_text(encoding="utf-8")) if FLOOR.exists() else {}
-    keep = decide(result, prev, floor)
+    keep = decide(result, prev, floor,
+                  None if a.no_fluency_veto else a.fluency_margin, a.fluency_cap)
     f_stable, f_strict = result["floor"][:2]
     if keep:  # the floor only ever rises
         FLOOR.write_text(json.dumps({
